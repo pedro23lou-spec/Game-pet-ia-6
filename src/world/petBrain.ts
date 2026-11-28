@@ -2117,7 +2117,10 @@ export type PetApproachReason =
   | 'idle_tok_tok'
   | 'idle_unanswered_phone'
   | 'lack_of_affection'
-  | 'ignored_phone';
+  | 'ignored_phone'
+  | 'overspending_fourth_wall'
+  | 'dirty_bath_fourth_wall'
+  | 'reactive_speech';
 export type PetApproachTone = 'funny' | 'serious' | 'grumpy';
 
 export interface PetScreenApproachLineOptions {
@@ -2129,6 +2132,15 @@ export interface PetScreenApproachLineOptions {
   lastTone?: PetApproachTone | null;
   timeOfDay?: TimeOfDay;
   weather?: WeatherType;
+  itemName?: string;
+  spentAmount?: number;
+  purchaseCount?: number;
+  disagreedCategory?: 'decor' | 'accessory' | 'espresso' | 'snack' | 'luxury' | 'sequence';
+  hygiene?: number;
+  dirtyMinutes?: number;
+  customText?: string;
+  customTone?: PetApproachTone;
+  customLineId?: string;
 }
 
 export interface PetScreenApproachLineResult {
@@ -2160,6 +2172,22 @@ export function buildScreenApproachEventLine(
   const dominantTrait = acquired[0]?.id;
   const caller = opts.callerName?.trim() || 'o telefone';
 
+  if (opts.reason === 'reactive_speech' && opts.customText?.trim()) {
+    const derivedTone: PetApproachTone =
+      opts.customTone ??
+      (pet.grumpyTimer > 0 || pet.affinity < 28
+        ? 'grumpy'
+        : pet.initialTemperament === 'intelectual' || (pet.embarrassedTimer ?? 0) > 0
+          ? 'serious'
+          : 'funny');
+    return {
+      id: opts.customLineId ?? `reactive_${Date.now()}`,
+      text: opts.customText.trim(),
+      tone: derivedTone,
+      usedAdultSpice: false,
+    };
+  }
+
   const pool: ApproachCandidate[] = [];
 
   if (opts.reason === 'idle_tok_tok') {
@@ -2182,12 +2210,12 @@ export function buildScreenApproachEventLine(
       {
         id: 'tok_serious_miss',
         tone: 'serious',
-        text: `Tok-tok... já faz um tempão que você sumiu. Tava aqui esperando um carinho seu.`,
+        text: `Tok-tok... já faz uns minutos que você parou tudo aí fora. Tava aqui esperando um carinho seu.`,
       },
       {
         id: 'tok_serious_check',
         tone: 'serious',
-        text: `Tok-tok! Ei, tá tudo bem aí? Fiquei quietinh${gm.suffixAO} te esperando faz uns minutos... me dá um oi!`,
+        text: `Tok-tok! Ei, tá tudo bem aí? Fiquei quietinh${gm.suffixAO} te esperando sem você mexer em nada... me dá um oi!`,
       },
       {
         id: 'tok_grumpy_ignored',
@@ -2219,13 +2247,13 @@ export function buildScreenApproachEventLine(
       pool.push({
         id: 'tok_trait_comp',
         tone: 'funny',
-        text: `Tok-tok! Tá apostando quanto tempo aguenta sem clicar em mim? Perdeu — agora passa o carinho!`,
+        text: `Tok-tok! Tá apostando quanto tempo aguenta sem mexer em nada? Perdeu — agora passa o carinho!`,
       });
     } else if (dominantTrait === 'informado') {
       pool.push({
         id: 'tok_trait_info',
         tone: 'serious',
-        text: `Tok-tok! Pelos meus cálculos, já passaram cinco minutos sem nenhuma interação direta. Hora da pausa pro carinho!`,
+        text: `Tok-tok! Pelos meus cálculos, já passaram três minutos sem nenhuma ação por aí. Hora de voltar e dar atenção!`,
       });
     } else if (dominantTrait === 'sonhador') {
       pool.push({
@@ -2259,7 +2287,7 @@ export function buildScreenApproachEventLine(
           id: 'tok_18_serious_1',
           tone: 'serious',
           adult: true,
-          text: `Tok-tok! Cinco minutos olhando pro teto é sacanagem, né? Dá logo a porcaria de um carinho!`,
+          text: `Tok-tok! Três minutos parado olhando pro teto é sacanagem, né? Dá logo a porcaria de um carinho!`,
         }
       );
     }
@@ -2347,28 +2375,241 @@ export function buildScreenApproachEventLine(
         }
       );
     }
+  } else if (opts.reason === 'overspending_fourth_wall') {
+    const item = opts.itemName?.trim() || 'isso aí';
+    const amount = Math.round(opts.spentAmount ?? 0);
+    const count = opts.purchaseCount ?? 1;
+    const cat = opts.disagreedCategory;
+
+    pool.push(
+      {
+        id: 'spend_funny_1',
+        tone: 'funny',
+        text: `Ei, quem tá clicando em comprar aí fora?! ${amount > 0 ? `${amount} moedas em ${item}` : `Comprando ${item}`}?! Tá achando que moeda cresce no quintal ou você ganhou na loteria?`,
+      },
+      {
+        id: 'spend_funny_2',
+        tone: 'funny',
+        text: `Para tudo e olha pra cá! Você tá clicando nessa loja como se o saldo fosse infinito! Precisava mesmo de ${item}?`,
+      },
+      {
+        id: 'spend_serious_1',
+        tone: 'serious',
+        text: `Falando sério com quem tá no controle: ${amount > 0 ? `soltar ${amount} moedas em ${item}` : `esse ritmo de compras (${item})`} parece exagero. Vamos segurar um pouco?`,
+      },
+      {
+        id: 'spend_serious_2',
+        tone: 'serious',
+        text: `Sem rodeios: eu tô vendo cada moeda indo embora aí pela tela. ${item} era mesmo prioridade agora?`,
+      },
+      {
+        id: 'spend_grumpy_1',
+        tone: 'grumpy',
+        text: `Ei!! Que mania é essa de torrar nossas moedas em ${item}?! Depois falta dinheiro pra comida e conta de luz e você vem chorar pra mim!`,
+      },
+      {
+        id: 'spend_grumpy_2',
+        tone: 'grumpy',
+        text: `Tô olhando direto pro seu mouse clicando em comprar! ${item}?! Sério que você gastou pra isso?!`,
+      }
+    );
+
+    if (count >= 2) {
+      pool.push(
+        {
+          id: 'spend_seq_funny',
+          tone: 'funny',
+          text: `Já é a ${count}ª compra seguida!! Alguém tira o mouse da sua mão antes que você zere a nossa conta inteira!`,
+        },
+        {
+          id: 'spend_seq_grumpy',
+          tone: 'grumpy',
+          text: `${count} compras uma atrás da outra?! Você perdeu a noção das moedas aí do outro lado da tela, foi?!`,
+        }
+      );
+    }
+
+    if (cat === 'accessory' || cat === 'decor' || cat === 'luxury') {
+      pool.push({
+        id: 'spend_lux_funny',
+        tone: 'funny',
+        text: `Pagar ${amount > 0 ? `${amount} moedas` : 'caro'} em ${item}?! Você tá querendo ostentar na tela enquanto eu fico só olhando?!`,
+      });
+    } else if (cat === 'espresso') {
+      pool.push({
+        id: 'spend_espresso_funny',
+        tone: 'funny',
+        text: `350 moedas num café expresso?! Com esse preço aí do outro lado da tela tinha que vir com uma cafeteria inteira junto!`,
+      });
+    }
+
+    if (pet.hunger < 45) {
+      pool.push({
+        id: 'spend_hungry_serious',
+        tone: 'serious',
+        text: `Olha minhas barras ali em cima: eu com ${Math.round(pet.hunger)}% de fome e você gastando em ${item}?! Prioridades, né!`,
+      });
+    }
+
+    if (dominantTrait === 'competitivo') {
+      pool.push({
+        id: 'spend_trait_comp',
+        tone: 'funny',
+        text: `Se o campeonato fosse zerar a carteira em tempo recorde, você já tava no pódio! Precisava mesmo de ${item}?`,
+      });
+    } else if (dominantTrait === 'informado') {
+      pool.push({
+        id: 'spend_trait_info',
+        tone: 'serious',
+        text: `Análise rápida pra quem tá no comando: ${count >= 2 ? `${count} compras em sequência` : `${item} por ${amount} moedas`} pesa no orçamento da casa.`,
+      });
+    } else if (dominantTrait === 'sonhador') {
+      pool.push({
+        id: 'spend_trait_dream',
+        tone: 'funny',
+        text: `Eu tava aqui sonhando com uma reserva tranquila... aí você vai lá e compra ${item} sem nem me consultar!`,
+      });
+    } else if (dominantTrait === 'organizado') {
+      pool.push({
+        id: 'spend_trait_org',
+        tone: 'serious',
+        text: `Minha planilha mental acabou de apitar alerta vermelho com esse gasto em ${item}. Segura o dedo no clique!`,
+      });
+    }
+
+    if (opts.adultMode) {
+      pool.push(
+        {
+          id: 'spend_18_grumpy_1',
+          tone: 'grumpy',
+          adult: true,
+          text: `Que porra é essa, tá cagando moeda agora?! Gastar com ${item} desse jeito é pedir pra quebrar, caralho!`,
+        },
+        {
+          id: 'spend_18_funny_1',
+          tone: 'funny',
+          adult: true,
+          text: `Ô mão aberta do caralho! Solta esse mouse antes que você torre até o reboco da parede comprando ${item}!`,
+        },
+        {
+          id: 'spend_18_serious_1',
+          tone: 'serious',
+          adult: true,
+          text: `Na moral, quem tá aí atrás da tela perdeu a noção — torrando moeda em ${item} como se dinheiro fosse capim!`,
+        }
+      );
+    }
+  } else if (opts.reason === 'dirty_bath_fourth_wall') {
+    const hyg = Math.max(0, Math.round(opts.hygiene ?? pet.hygiene ?? 0));
+
+    pool.push(
+      {
+        id: 'dirty_funny_1',
+        tone: 'funny',
+        text: `Ei, quem tá segurando o mouse aí?! Minha higiene tá em ${hyg}%! Só porque o cheiro não atravessa a tela você tá fingindo que eu tô cheiros${gm.suffixAO}?!`,
+      },
+      {
+        id: 'dirty_funny_2',
+        tone: 'funny',
+        text: `Alô, jogador?! Tô tão suj${gm.suffixAO} (${hyg}%) que até as moscas estão pedindo senha aqui dentro! Me manda pro banho logo!`,
+      },
+      {
+        id: 'dirty_funny_3',
+        tone: 'funny',
+        text: `Que injustiça essa tela: eu sofrendo com ${hyg}% de higiene e você aí fora de boa sem sentir o cheiro! Clica no banho, vai!`,
+      },
+      {
+        id: 'dirty_serious_1',
+        tone: 'serious',
+        text: `Olha direto pra mim: tô suj${gm.suffixAO} (${hyg}% de higiene) faz bastante tempo. Quem tá no controle precisa me mandar pro banho agora.`,
+      },
+      {
+        id: 'dirty_serious_2',
+        tone: 'serious',
+        text: `Sem brincadeira, tô bem desconfortável aqui dentro sem banho (${hyg}%). Dá um clique no chuveiro ou na banheira pra mim.`,
+      },
+      {
+        id: 'dirty_grumpy_1',
+        tone: 'grumpy',
+        text: `Que descaso é esse comigo?! Tô imund${gm.suffixAO} (${hyg}%) faz tempo e quem manda no jogo nem se mexe pra me dar banho!`,
+      },
+      {
+        id: 'dirty_grumpy_2',
+        tone: 'grumpy',
+        text: `Se eu pudesse sair desse monitor, ia te dar um abraço só pra você sentir como eu tô podre! Banho AGORA!`,
+      }
+    );
+
+    if (dominantTrait === 'competitivo') {
+      pool.push({
+        id: 'dirty_trait_comp',
+        tone: 'funny',
+        text: `Nesse ritmo vou levar o troféu de pet mais fedido do bairro! Clica no banho aí e bora virar esse jogo!`,
+      });
+    } else if (dominantTrait === 'informado') {
+      pool.push({
+        id: 'dirty_trait_info',
+        tone: 'serious',
+        text: `Aviso direto pra quem tá no controle: higiene em ${hyg}% derruba minha saúde e humor rapidinho. Hora do banho!`,
+      });
+    } else if (dominantTrait === 'sonhador') {
+      pool.push({
+        id: 'dirty_trait_dream',
+        tone: 'funny',
+        text: `Tô aqui sonhando com uma espuma quentinha... realiza esse sonho com um clique no banho aí do outro lado!`,
+      });
+    } else if (dominantTrait === 'organizado') {
+      pool.push({
+        id: 'dirty_trait_org',
+        tone: 'serious',
+        text: `Não adianta arrumar a casa toda se eu tô com ${hyg}% de higiene! Me manda pro banho pra colocar tudo em ordem.`,
+      });
+    }
+
+    if (opts.adultMode) {
+      pool.push(
+        {
+          id: 'dirty_18_grumpy_1',
+          tone: 'grumpy',
+          adult: true,
+          text: `Tô fedendo a carniça aqui dentro (${hyg}%) e você coçando o saco aí fora?! Clica na porra do banho logo!`,
+        },
+        {
+          id: 'dirty_18_funny_1',
+          tone: 'funny',
+          adult: true,
+          text: `Porra, tá achando que eu sou gambá?! Só porque não fede no seu quarto você me deixa podre aqui?! Banho, cacete!`,
+        },
+        {
+          id: 'dirty_18_serious_1',
+          tone: 'serious',
+          adult: true,
+          text: `Papinho reto pra quem tá no controle: tô imund${gm.suffixAO} faz tempo e isso já tá virando sacanagem. Me manda pro banho.`,
+        }
+      );
+    }
   } else {
-    // 'lack_of_affection' — no knock, just approaching with a larger bubble
+    // 'lack_of_affection' — ~5 min without direct pet interaction, no glass knock
     pool.push(
       {
         id: 'aff_funny_1',
         tone: 'funny',
-        text: `Tô achando que minha cabeça virou decoração... faz um tempão que não ganho um carinho nem um elogio!`,
+        text: `Tô achando que minha cabeça virou decoração... cinco minutos mexendo em tudo menos em mim! Cadê o carinho?`,
       },
       {
         id: 'aff_funny_2',
         tone: 'funny',
-        text: `Ei humano, meu estoque de cafuné zerou faz tempo! Tá cobrando imposto pra fazer carinho agora?`,
+        text: `Ei humano, meu estoque de cafuné zerou faz tempo! Tá cobrando imposto pra falar comigo agora?`,
       },
       {
         id: 'aff_funny_3',
         tone: 'funny',
-        text: `Se continuar só olhando pra casa e esquecer de mim, vou começar a cobrar pedágio de abraço!`,
+        text: `Você clica na casa inteira e me deixa no vácuo faz minutos! Vou começar a cobrar pedágio de abraço!`,
       },
       {
         id: 'aff_serious_1',
         tone: 'serious',
-        text: `Ei... percebi que faz bastante tempo desde o último carinho ou elogio. Senti falta da sua atenção.`,
+        text: `Ei... já faz uns cinco minutos que você não interage diretamente comigo. Senti falta da sua atenção.`,
       },
       {
         id: 'aff_serious_2',
@@ -2383,7 +2624,7 @@ export function buildScreenApproachEventLine(
       {
         id: 'aff_grumpy_1',
         tone: 'grumpy',
-        text: `Hmph... faz horas que você não me elogia nem faz um carinho. Tá querendo que eu fique emburrad${gm.suffixAO}?!`,
+        text: `Hmph... cinco minutos sem um carinho nem um elogio direto pra mim. Tá querendo que eu fique emburrad${gm.suffixAO}?!`,
       },
       {
         id: 'aff_grumpy_2',
@@ -2393,7 +2634,7 @@ export function buildScreenApproachEventLine(
       {
         id: 'aff_grumpy_3',
         tone: 'grumpy',
-        text: `Tá bem ocupado aí, né? Porque passar aqui pra dar um carinho que é bom, nada até agora!`,
+        text: `Tá bem ocupado aí, né? Porque passar aqui pra falar comigo que é bom, nada até agora!`,
       }
     );
 
@@ -2407,7 +2648,7 @@ export function buildScreenApproachEventLine(
       pool.push({
         id: 'aff_trait_info',
         tone: 'serious',
-        text: `Fato curioso: pets que recebem carinho rendem muito mais — e eu tô em déficit faz tempo!`,
+        text: `Fato curioso: pets que recebem interação direta rendem muito mais — e eu tô em déficit faz cinco minutos!`,
       });
     } else if (dominantTrait === 'sonhador') {
       pool.push({
@@ -2462,7 +2703,7 @@ export function buildScreenApproachEventLine(
 
   const candidatePool = useAdultThisTime ? adultPool : normalPool;
 
-  // Weight tones based on temperament/mood while always allowing variety across funny, serious, and grumpy
+  // Weight tones based on temperament, dominant traits, and mood while always allowing variety across funny, serious, and grumpy
   const toneWeights: Record<PetApproachTone, number> = {
     funny: 1.0,
     serious: 1.0,
@@ -2477,6 +2718,12 @@ export function buildScreenApproachEventLine(
   } else if (pet.initialTemperament === 'fofinho') {
     toneWeights.funny += 0.55;
     toneWeights.serious += 0.45;
+  }
+
+  if (dominantTrait === 'informado' || dominantTrait === 'organizado') {
+    toneWeights.serious += 0.45;
+  } else if (dominantTrait === 'competitivo' || dominantTrait === 'sonhador') {
+    toneWeights.funny += 0.45;
   }
 
   let filtered = candidatePool.filter((c) => c.id !== opts.lastLineId);

@@ -632,7 +632,7 @@ class CozySoundEngine {
     this.playTone(620, 0.08, 'triangle', 0.045, 0.06);
   }
 
-  /** Crisp inside-to-outside double glass tap ("tok-tok") for 5-minute idle screen knock */
+  /** Crisp inside-to-outside double glass tap ("tok-tok") for ~3-minute idle screen knock */
   public playGlassKnock(): void {
     const ctx = this.getContext();
     if (!ctx) return;
@@ -691,6 +691,21 @@ class CozySoundEngine {
       oscBody.start(t0);
       oscBody.stop(t0 + 0.065);
     }
+  }
+
+  /** Expressive vocal attention cue without glass knock for fourth-wall/reactive approaches */
+  public playReactiveApproachChime(tone: 'funny' | 'serious' | 'grumpy'): void {
+    if (tone === 'grumpy') {
+      this.playPetVoice('grumpy', 3);
+      this.playTone(260, 0.09, 'triangle', 0.045, 0.05, 180);
+      return;
+    }
+    if (tone === 'serious') {
+      this.playPetVoice('thought', 2);
+      this.playTone(440, 0.08, 'sine', 0.04, 0.06, 523.25);
+      return;
+    }
+    this.playPetVoice('happy', 3);
   }
 }
 

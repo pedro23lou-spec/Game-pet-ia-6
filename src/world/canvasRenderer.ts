@@ -74,6 +74,7 @@ export interface HeartParticle {
 
 export interface ScreenApproachRenderState {
   mode: 'tok_tok_idle' | 'approach_no_knock';
+  reason?: string;
   startedAtMs: number;
   nowMs: number;
   knockTimestampsMs: number[];
@@ -4652,7 +4653,12 @@ function drawScreenApproachOverlay(
     }
   }
 
-  const petScale = baseScale * (0.48 + 0.52 * easeOut + springBounce) + knockForwardPulse;
+  const talkPulse =
+    approach.mode === 'approach_no_knock' && elapsedSec > 0.35
+      ? Math.sin(elapsedSec * 4.2) * 0.032
+      : 0;
+  const petScale =
+    baseScale * (0.48 + 0.52 * easeOut + springBounce + talkPulse) + knockForwardPulse;
   const blink = !approach.isHappyEyes && timeSec % 4.0 > 3.86;
 
   ctx.save();
@@ -4666,8 +4672,16 @@ function drawScreenApproachOverlay(
     centerY - 10,
     isCompactViewport ? 115 : 145
   );
-  haloGrad.addColorStop(0, 'rgba(255, 250, 240, 0.28)');
-  haloGrad.addColorStop(1, 'rgba(255, 250, 240, 0)');
+  if (approach.reason === 'overspending_fourth_wall') {
+    haloGrad.addColorStop(0, 'rgba(254, 243, 199, 0.34)');
+    haloGrad.addColorStop(1, 'rgba(254, 243, 199, 0)');
+  } else if (approach.reason === 'dirty_bath_fourth_wall') {
+    haloGrad.addColorStop(0, 'rgba(220, 252, 231, 0.28)');
+    haloGrad.addColorStop(1, 'rgba(220, 252, 231, 0)');
+  } else {
+    haloGrad.addColorStop(0, 'rgba(255, 250, 240, 0.28)');
+    haloGrad.addColorStop(1, 'rgba(255, 250, 240, 0)');
+  }
   ctx.fillStyle = haloGrad;
   ctx.beginPath();
   ctx.arc(centerX, centerY - 10, isCompactViewport ? 115 : 145, 0, Math.PI * 2);
@@ -4687,6 +4701,40 @@ function drawScreenApproachOverlay(
     isBlinking: blink,
     isLookingAtScreen: true,
   });
+
+  // Comic wavy stink wisps when approaching dirty & demanding a bath (no glass effect)
+  if (approach.mode === 'approach_no_knock' && approach.reason === 'dirty_bath_fourth_wall') {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(101, 163, 13, 0.58)';
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    const offsets = [-48, 0, 48];
+    for (let i = 0; i < offsets.length; i++) {
+      const ox = centerX + offsets[i];
+      const baseY = centerY - 68 - ((elapsedSec * 14 + i * 11) % 18);
+      ctx.beginPath();
+      for (let step = 0; step <= 6; step++) {
+        const sy = baseY - step * 4.5;
+        const sx = ox + Math.sin(timeSec * 3.8 + i * 1.4 + step * 0.9) * 5;
+        if (step === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Subtle coin/alert sparks around cheek on fourth-wall overspending callout (no glass effect)
+  if (approach.mode === 'approach_no_knock' && approach.reason === 'overspending_fourth_wall') {
+    ctx.save();
+    ctx.font = '700 18px "Plus Jakarta Sans", sans-serif';
+    ctx.textAlign = 'center';
+    const bob = Math.sin(timeSec * 4.5) * 4;
+    ctx.fillStyle = 'rgba(217, 119, 6, 0.92)';
+    ctx.fillText('💸', centerX - 66, centerY - 56 + bob);
+    ctx.fillText('?!', centerX + 64, centerY - 58 - bob);
+    ctx.restore();
+  }
 
   // Inside-to-outside glass knock visual effect EXCLUSIVELY for tok_tok_idle
   if (approach.mode === 'tok_tok_idle') {

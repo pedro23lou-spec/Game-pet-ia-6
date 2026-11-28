@@ -307,10 +307,14 @@ const MINIGAME_COOLDOWN_MS = 30 * 60 * 1000;
 const ESPRESSO_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const SINK_COMPLAINT_COOLDOWN_MS = 10 * 60 * 1000;
 const PRAISE_GRUMPY_COOLDOWN_MS = 2 * 60 * 1000;
-const TOK_TOK_IDLE_MS = 5 * 60 * 1000;
+const TOK_TOK_IDLE_MS = 3 * 60 * 1000;
 const TOK_TOK_COOLDOWN_MS = 5 * 60 * 1000;
-const AFFECTION_REMINDER_IDLE_MS = 3.5 * 60 * 1000;
+const AFFECTION_REMINDER_IDLE_MS = 5 * 60 * 1000;
 const NO_KNOCK_APPROACH_COOLDOWN_MS = 3 * 60 * 1000;
+const OVERSPEND_FOURTH_WALL_COOLDOWN_MS = 100 * 1000;
+const DIRTY_PET_BATH_DELAY_MS = 75 * 1000;
+const DIRTY_FOURTH_WALL_COOLDOWN_MS = 3 * 60 * 1000;
+const REACTIVE_SPEECH_APPROACH_COOLDOWN_MS = 35 * 1000;
 
 interface ActiveScreenApproach {
   id: number;
@@ -1464,11 +1468,24 @@ export default function App() {
     startCamY: 0,
   });
 
+  const lastAnyPlayerActivityAtRef = useRef(Date.now());
   const lastDirectPetContactAtRef = useRef(Date.now());
   const lastAffectionOrPraiseAtRef = useRef(Date.now());
   const lastPhoneEventAtRef = useRef(Date.now());
   const lastTokTokAtRef = useRef(0);
   const lastNoKnockApproachAtRef = useRef(0);
+  const lastOverspendApproachAtRef = useRef(0);
+  const lastDirtyFourthWallAtRef = useRef(0);
+  const lastReactiveApproachAtRef = useRef(0);
+  const dirtySinceAtRef = useRef<number | null>(null);
+  const recentPurchasesRef = useRef<
+    Array<{
+      at: number;
+      amount: number;
+      category: 'decor' | 'accessory' | 'espresso' | 'snack' | 'luxury' | 'utility' | 'general';
+      itemName: string;
+    }>
+  >([]);
   const tokTokActiveRef = useRef(false);
   const lastApproachLineIdRef = useRef<string | null>(null);
   const lastApproachToneRef = useRef<PetApproachTone | null>(null);
@@ -1478,6 +1495,32 @@ export default function App() {
     voice?: number;
     autoClose?: number;
   }>({});
+  const triggerScreenApproachRef = useRef<
+    ((
+      mode: PetApproachMode,
+      reason: PetApproachReason,
+      opts?: {
+        callerName?: string;
+        itemName?: string;
+        spentAmount?: number;
+        purchaseCount?: number;
+        disagreedCategory?: 'decor' | 'accessory' | 'espresso' | 'snack' | 'luxury' | 'sequence';
+        hygiene?: number;
+        dirtyMinutes?: number;
+        customText?: string;
+        customTone?: PetApproachTone;
+        customLineId?: string;
+      }
+    ) => void) | null
+  >(null);
+  const recordCoinPurchaseRef = useRef<
+    ((opts: {
+      amount: number;
+      itemName: string;
+      category: 'decor' | 'accessory' | 'espresso' | 'snack' | 'luxury' | 'utility' | 'general';
+      disagreedByPet?: boolean;
+    }) => void) | null
+  >(null);
   const lastApplianceBreakAtRef = useRef(0);
   const activeTvChannelRef = useRef<TvChannelId | null>(null);
   const tvChannelTimerRef = useRef<number | null>(null);
@@ -1921,6 +1964,37 @@ export default function App() {
       if (screenApproachTimersRef.current.autoClose !== undefined) {
         window.clearTimeout(screenApproachTimersRef.current.autoClose);
       }
+    };
+  }, []);
+
+  // Track general player activity (mouse/touch/keyboard) to separate ~3-min total AFK from direct pet contact
+  useEffect(() => {
+    let lastMoveTrackAt = 0;
+    let lastX = -1;
+    let lastY = -1;
+    const markActivity = () => {
+      lastAnyPlayerActivityAtRef.current = Date.now();
+    };
+    const handlePointerMove = (e: PointerEvent) => {
+      const now = Date.now();
+      if (now - lastMoveTrackAt < 800) return;
+      if (lastX >= 0 && Math.hypot(e.clientX - lastX, e.clientY - lastY) < 4) return;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      lastMoveTrackAt = now;
+      lastAnyPlayerActivityAtRef.current = now;
+    };
+    window.addEventListener('pointerdown', markActivity, { passive: true, capture: true });
+    window.addEventListener('keydown', markActivity, { passive: true, capture: true });
+    window.addEventListener('wheel', markActivity, { passive: true, capture: true });
+    window.addEventListener('touchstart', markActivity, { passive: true, capture: true });
+    window.addEventListener('pointermove', handlePointerMove, { passive: true, capture: true });
+    return () => {
+      window.removeEventListener('pointerdown', markActivity, { capture: true });
+      window.removeEventListener('keydown', markActivity, { capture: true });
+      window.removeEventListener('wheel', markActivity, { capture: true });
+      window.removeEventListener('touchstart', markActivity, { capture: true });
+      window.removeEventListener('pointermove', handlePointerMove, { capture: true });
     };
   }, []);
 
@@ -3960,12 +4034,37 @@ export default function App() {
             pet.bubbleKind = 'speech';
             pet.bubbleTimer = 4.2;
             lastSpokenBubbleRef.current = pet.bubbleText;
+
+            if (
+              activeScene === 'home' &&
+              pet.state !== 'USING_TOILET' &&
+              pet.state !== 'BATHING'
+            ) {
+              const ctxTone: PetApproachTone =
+                contextual.tag.startsWith('broken_') ||
+                contextual.tag.startsWith('mess_') ||
+                contextual.tag === 'utilities_cut' ||
+                pet.grumpyTimer > 0 ||
+                pet.affinity < 30
+                  ? 'grumpy'
+                  : contextual.tag === 'hunger' ||
+                      contextual.tag === 'energy' ||
+                      contextual.tag === 'bathroom' ||
+                      contextual.tag === 'shame'
+                    ? 'serious'
+                    : 'funny';
+              triggerScreenApproachRef.current?.('approach_no_knock', 'reactive_speech', {
+                customText: contextual.text,
+                customTone: ctxTone,
+                customLineId: `ctx_${contextual.tag}`,
+              });
+            }
           }
         }
       }
       return nextOpen;
     });
-  }, []);
+  }, [activeScene]);
 
   // 4. Direct Memory Chat Handler (1 ⚡ Social Battery per reply, +2+ affinity)
   const handleSendChatMessage = useCallback(
@@ -4103,6 +4202,20 @@ export default function App() {
           res.data.reply.length > 72 ? `${res.data.reply.slice(0, 69)}...` : res.data.reply;
         pet.bubbleKind = 'speech';
         pet.bubbleTimer = 4.2;
+
+        if (
+          activeScene === 'home' &&
+          pet.state !== 'WORKING' &&
+          pet.state !== 'SLEEPING' &&
+          pet.state !== 'USING_TOILET' &&
+          pet.state !== 'BATHING'
+        ) {
+          triggerScreenApproachRef.current?.('approach_no_knock', 'reactive_speech', {
+            customText: res.data.reply,
+            customTone: pet.grumpyTimer > 0 || pet.affinity < 30 ? 'grumpy' : 'funny',
+            customLineId: `chat_${Date.now()}`,
+          });
+        }
 
         if (shouldSummarizeMemory) {
           void runBackgroundMemoryUpdate([...chatMessages.slice(-6), userMsg, petMsg]);
@@ -4417,6 +4530,13 @@ export default function App() {
               petRef.current.bubbleText || 'Ai, que vergonha!! Não deu tempo de ir ao banheiro... 😳💧',
               'speech'
             );
+            triggerScreenApproachRef.current?.('approach_no_knock', 'reactive_speech', {
+              customText:
+                petRef.current.bubbleText ||
+                'Ai, que vergonha!! Não deu tempo de ir ao banheiro... 😳💧',
+              customTone: 'serious',
+              customLineId: `accident_${nowMs}`,
+            });
             setHudStats((prev) => ({
               ...prev,
               hygiene: petRef.current.hygiene,
@@ -4499,6 +4619,16 @@ export default function App() {
             p.bubbleTimer = 3.8;
             pushPetMemory(p, 'Senti um cheiro ruim de louça suja acumulada na pia.');
             addFloatingNotice(p.x, p.y - 34, '-1 Afinidade (Pia suja!)', '#DC2626');
+            if (
+              nowMs - lastReactiveApproachAtRef.current >= REACTIVE_SPEECH_APPROACH_COOLDOWN_MS &&
+              !screenApproachRef.current
+            ) {
+              triggerScreenApproachRef.current?.('approach_no_knock', 'reactive_speech', {
+                customText: p.bubbleText,
+                customTone: 'grumpy',
+                customLineId: `sink_${Math.floor(nowMs / 60_000)}`,
+              });
+            }
           }
         }
       }
@@ -4690,6 +4820,7 @@ export default function App() {
           const approachRender: ScreenApproachRenderState | null = activeApproach
             ? {
                 mode: activeApproach.mode,
+                reason: activeApproach.reason,
                 startedAtMs: activeApproach.startedAtMs,
                 nowMs,
                 knockTimestampsMs: activeApproach.knockTimestampsMs,
@@ -5223,6 +5354,11 @@ export default function App() {
       incrementPersonalityCounter(petRef.current, 'cleaningAndRepairs', 1);
       completeWish('repair_object');
       refreshDailyWishes();
+      recordCoinPurchaseRef.current?.({
+        amount: TECHNICIAN_REPAIR_COST,
+        itemName: 'Conserto do Técnico',
+        category: 'utility',
+      });
     },
     [
       addFloatingNotice,
@@ -5574,7 +5710,18 @@ export default function App() {
     (
       mode: PetApproachMode,
       reason: PetApproachReason,
-      opts?: { callerName?: string }
+      opts?: {
+        callerName?: string;
+        itemName?: string;
+        spentAmount?: number;
+        purchaseCount?: number;
+        disagreedCategory?: 'decor' | 'accessory' | 'espresso' | 'snack' | 'luxury' | 'sequence';
+        hygiene?: number;
+        dirtyMinutes?: number;
+        customText?: string;
+        customTone?: PetApproachTone;
+        customLineId?: string;
+      }
     ) => {
       const pet = petRef.current;
       if (
@@ -5609,6 +5756,15 @@ export default function App() {
         lastTone: lastApproachToneRef.current,
         timeOfDay: timeOfDayRef.current,
         weather: weatherRef.current,
+        itemName: opts?.itemName,
+        spentAmount: opts?.spentAmount,
+        purchaseCount: opts?.purchaseCount,
+        disagreedCategory: opts?.disagreedCategory,
+        hygiene: opts?.hygiene,
+        dirtyMinutes: opts?.dirtyMinutes,
+        customText: opts?.customText,
+        customTone: opts?.customTone,
+        customLineId: opts?.customLineId,
       });
 
       lastApproachLineIdRef.current = lineRes.id;
@@ -5634,9 +5790,14 @@ export default function App() {
           }
         }, 460);
       } else {
-        lastNoKnockApproachAtRef.current = now;
         tokTokActiveRef.current = false;
-        soundFx.playPetVoice(lineRes.tone === 'grumpy' ? 'grumpy' : 'happy', 2);
+        if (reason === 'lack_of_affection' || reason === 'ignored_phone') {
+          lastNoKnockApproachAtRef.current = now;
+        }
+        if (reason === 'reactive_speech') {
+          lastReactiveApproachAtRef.current = now;
+        }
+        soundFx.playReactiveApproachChime(lineRes.tone);
       }
 
       setScreenApproach({
@@ -5649,13 +5810,85 @@ export default function App() {
         knockTimestampsMs,
       });
 
-      const autoDurationMs = isTokTok ? 12_000 : 10_000;
+      const autoDurationMs = isTokTok
+        ? 12_000
+        : reason === 'reactive_speech'
+          ? 8_000
+          : 10_500;
       screenApproachTimersRef.current.autoClose = window.setTimeout(() => {
         dismissScreenApproach();
       }, autoDurationMs);
     },
     [dismissScreenApproach]
   );
+
+  const recordCoinPurchaseAndCheckFourthWall = useCallback(
+    (opts: {
+      amount: number;
+      itemName: string;
+      category: 'decor' | 'accessory' | 'espresso' | 'snack' | 'luxury' | 'utility' | 'general';
+      disagreedByPet?: boolean;
+    }) => {
+      if (opts.amount <= 0) return;
+      const now = Date.now();
+      const recentWindow = recentPurchasesRef.current.filter((p) => now - p.at <= 120_000);
+      recentWindow.push({
+        at: now,
+        amount: opts.amount,
+        category: opts.category,
+        itemName: opts.itemName,
+      });
+      recentPurchasesRef.current = recentWindow.slice(-12);
+
+      const pet = petRef.current;
+      if (
+        pet.state === 'WORKING' ||
+        pet.state === 'SLEEPING' ||
+        pet.state === 'USING_TOILET' ||
+        pet.state === 'BATHING'
+      ) {
+        return;
+      }
+      if (now - lastOverspendApproachAtRef.current < OVERSPEND_FOURTH_WALL_COOLDOWN_MS) {
+        return;
+      }
+
+      const countRecent = recentWindow.length;
+      const totalRecent = recentWindow.reduce((sum, entry) => sum + entry.amount, 0);
+      const isSequential = countRecent >= 3 || (countRecent >= 2 && totalRecent >= 220);
+      const isExtravagant =
+        opts.category === 'espresso' ||
+        opts.category === 'accessory' ||
+        (opts.category === 'luxury' && opts.amount >= 250) ||
+        (opts.category === 'decor' && opts.amount >= 180) ||
+        Boolean(opts.disagreedByPet);
+      const isBadPriority =
+        (pet.hunger < 45 || (pet.hygiene ?? 100) < 40) &&
+        opts.category !== 'snack' &&
+        opts.category !== 'utility';
+
+      if (!isSequential && !isExtravagant && !isBadPriority) return;
+
+      lastOverspendApproachAtRef.current = now;
+      const disagreedCategory: 'decor' | 'accessory' | 'espresso' | 'snack' | 'luxury' | 'sequence' =
+        isSequential && countRecent >= 3
+          ? 'sequence'
+          : opts.category === 'utility' || opts.category === 'general'
+            ? 'luxury'
+            : opts.category;
+
+      triggerScreenApproach('approach_no_knock', 'overspending_fourth_wall', {
+        itemName: opts.itemName,
+        spentAmount: countRecent >= 2 ? totalRecent : opts.amount,
+        purchaseCount: countRecent,
+        disagreedCategory,
+      });
+    },
+    [triggerScreenApproach]
+  );
+
+  triggerScreenApproachRef.current = triggerScreenApproach;
+  recordCoinPurchaseRef.current = recordCoinPurchaseAndCheckFourthWall;
 
   const handleScreenApproachPet = useCallback(() => {
     const pet = petRef.current;
@@ -5855,13 +6088,17 @@ export default function App() {
         return;
       }
       lastDirectPetContactAtRef.current = Date.now();
+      dirtySinceAtRef.current = null;
+      if (screenApproachRef.current?.reason === 'dirty_bath_fourth_wall') {
+        dismissScreenApproach();
+      }
       pet.secondsWithoutAttention = 0;
       sendPetToBath(pet, item);
       soundFx.playPlace();
       addFloatingNotice(item.x, item.y - 26, 'Indo tomar banho!', '#0284C7');
       setSelectedFurnitureId(null);
     },
-    [addFloatingNotice]
+    [addFloatingNotice, dismissScreenApproach]
   );
 
   const handleWashHands = useCallback(
@@ -6021,6 +6258,16 @@ export default function App() {
     setShopOpen(false);
     setActiveScene('home');
     soundFx.playCoin();
+    const alreadyOwnsType = furnitureRef.current.some((f) => f.type === type);
+    const isDecorItem =
+      isRugFurniture(type) || isNaturalYardDecor(type) || isIndoorPotFurniture(type);
+    const isLuxuryOrDecor = isDecorItem || info.price >= 280;
+    recordCoinPurchaseRef.current?.({
+      amount: info.price,
+      itemName: info.shortName,
+      category: isDecorItem ? 'decor' : isLuxuryOrDecor ? 'luxury' : 'general',
+      disagreedByPet: alreadyOwnsType || (isLuxuryOrDecor && info.price >= 220),
+    });
   };
 
   const handleUpgradeHouse = useCallback(
@@ -6270,11 +6517,29 @@ export default function App() {
     workGateOpen,
   ]);
 
-  // Dismiss screen approach cleanly if player enters build/edit mode, switches to park, or opens a modal
+  // Dismiss screen approach cleanly when leaving home / opening fullscreen minigames,
+  // and dismiss ONLY idle approaches when opening regular modals or placement tools
   useEffect(() => {
-    const blockedByUi =
+    const active = screenApproachRef.current;
+    if (!active) return;
+
+    const hardBlocked =
       activeScene !== 'home' ||
       creatorState.open ||
+      phoneCallModalOpen ||
+      fishingOpen ||
+      basketballOpen ||
+      flappyOpen ||
+      simonOpen ||
+      penaltyOpen ||
+      diaryModal.open;
+
+    const isIdleReason =
+      active.reason === 'idle_tok_tok' ||
+      active.reason === 'idle_unanswered_phone' ||
+      active.reason === 'lack_of_affection';
+
+    const softModalOrEditOpen =
       Boolean(placingType || movingFurnitureId || activeSeedToPlant) ||
       shopOpen ||
       profileOpen ||
@@ -6285,19 +6550,12 @@ export default function App() {
       galleryOpen ||
       repairModal.open ||
       Boolean(cleaningMessId || tvChannelModalId || fridgeModalId || cookingStoveId) ||
-      phoneCallModalOpen ||
       lakeActionOpen ||
-      fishingOpen ||
-      basketballOpen ||
-      flappyOpen ||
-      simonOpen ||
-      penaltyOpen ||
       quickGigOpen ||
       easelModalOpen ||
-      collabOpen ||
-      diaryModal.open;
+      collabOpen;
 
-    if (blockedByUi && screenApproachRef.current) {
+    if (hardBlocked || (isIdleReason && softModalOrEditOpen)) {
       dismissScreenApproach();
     }
   }, [
@@ -6332,51 +6590,36 @@ export default function App() {
     workGateOpen,
   ]);
 
-  // Exclusive ~5-min idle Tok-Tok glass knock & non-knock affection-lack screen approach scheduler
+  // Scheduler for ~3m total-idle Tok-Tok glass knock, ~5m no-direct-contact approach, and dirty-bath fourth-wall callout
   useEffect(() => {
     const timer = window.setInterval(() => {
       const now = Date.now();
+      const pet = petRef.current;
+      const curHygiene = pet.hygiene ?? 100;
+
+      if (curHygiene < 35 && pet.state !== 'BATHING') {
+        if (dirtySinceAtRef.current === null) {
+          dirtySinceAtRef.current = now;
+        }
+      } else if (curHygiene >= 48 || pet.state === 'BATHING') {
+        dirtySinceAtRef.current = null;
+      }
+
       if (activeScene !== 'home' || creatorState.open || timeScaleRef.current === 0) return;
       if (screenApproachRef.current) return;
       if (ringingPhoneCallRef.current || phoneCallModalOpen) return;
       if (
-        placingTypeRef.current ||
-        movingFurnitureIdRef.current ||
-        activeSeedRef.current ||
-        petRadialMenuRef.current.open
-      ) {
-        return;
-      }
-      if (
-        shopOpen ||
-        profileOpen ||
-        chatOpen ||
-        mailboxOpen ||
-        workGateOpen ||
-        cityMapOpen ||
-        galleryOpen ||
-        repairModal.open ||
-        cleaningMessId ||
-        tvChannelModalId ||
-        fridgeModalId ||
-        cookingStoveId ||
-        lakeActionOpen ||
         fishingOpen ||
         basketballOpen ||
         flappyOpen ||
         simonOpen ||
         penaltyOpen ||
-        quickGigOpen ||
-        easelModalOpen ||
-        collabOpen ||
         diaryModal.open ||
-        seedPickerPlotId ||
         debugModalOpen
       ) {
         return;
       }
 
-      const pet = petRef.current;
       if (
         pet.state === 'WORKING' ||
         pet.state === 'SLEEPING' ||
@@ -6387,11 +6630,70 @@ export default function App() {
         return;
       }
 
-      const idleMs = now - lastDirectPetContactAtRef.current;
+      const inModalOrPlacement =
+        Boolean(
+          placingTypeRef.current ||
+            movingFurnitureIdRef.current ||
+            activeSeedRef.current ||
+            petRadialMenuRef.current.open
+        ) ||
+        shopOpen ||
+        profileOpen ||
+        chatOpen ||
+        mailboxOpen ||
+        workGateOpen ||
+        cityMapOpen ||
+        galleryOpen ||
+        repairModal.open ||
+        Boolean(cleaningMessId || tvChannelModalId || fridgeModalId || cookingStoveId) ||
+        lakeActionOpen ||
+        quickGigOpen ||
+        easelModalOpen ||
+        collabOpen ||
+        Boolean(seedPickerPlotId);
+
+      // 1. Dirty & delayed bath fourth-wall demand (can fire on house canvas even if arranging, skipped inside blocking modals)
+      const inBlockingModal =
+        shopOpen ||
+        profileOpen ||
+        mailboxOpen ||
+        workGateOpen ||
+        cityMapOpen ||
+        galleryOpen ||
+        repairModal.open ||
+        Boolean(cleaningMessId || tvChannelModalId || fridgeModalId || cookingStoveId) ||
+        lakeActionOpen ||
+        quickGigOpen ||
+        easelModalOpen ||
+        collabOpen ||
+        Boolean(seedPickerPlotId);
+
+      if (
+        !inBlockingModal &&
+        dirtySinceAtRef.current !== null &&
+        now - dirtySinceAtRef.current >= DIRTY_PET_BATH_DELAY_MS &&
+        now - lastDirtyFourthWallAtRef.current >= DIRTY_FOURTH_WALL_COOLDOWN_MS &&
+        now - lastNoKnockApproachAtRef.current >= 45_000
+      ) {
+        lastDirtyFourthWallAtRef.current = now;
+        triggerScreenApproach('approach_no_knock', 'dirty_bath_fourth_wall', {
+          hygiene: curHygiene,
+          dirtyMinutes: Math.max(1, Math.round((now - dirtySinceAtRef.current) / 60_000)),
+        });
+        return;
+      }
+
+      if (inModalOrPlacement) {
+        return;
+      }
+
+      const totalIdleMs = now - lastAnyPlayerActivityAtRef.current;
+      const directIdleMs = now - lastDirectPetContactAtRef.current;
+      const noAffectionMs = now - lastAffectionOrPraiseAtRef.current;
       const tokCooldownOk = now - lastTokTokAtRef.current >= TOK_TOK_COOLDOWN_MS;
 
-      // 1. Exclusive Tok-Tok glass knock: ONLY after ~5 minutes without direct action with the pet
-      if (idleMs >= TOK_TOK_IDLE_MS && tokCooldownOk) {
+      // 2. Exclusive Tok-Tok glass knock: ONLY after ~3 minutes totally idle doing nothing
+      if (totalIdleMs >= TOK_TOK_IDLE_MS && tokCooldownOk) {
         const missedCaller = unansweredPhoneCallerRef.current;
         unansweredPhoneCallerRef.current = null;
         if (missedCaller) {
@@ -6404,22 +6706,17 @@ export default function App() {
         return;
       }
 
-      // 2. Non-knock larger-bubble approach: long time without petting or praise (outside 5-min idle Tok-Tok)
-      const noAffectionMs = now - lastAffectionOrPraiseAtRef.current;
+      // 3. Non-knock larger-bubble approach: after ~5 minutes without direct interaction with the pet
       const noKnockCooldownOk =
         now - lastNoKnockApproachAtRef.current >= NO_KNOCK_APPROACH_COOLDOWN_MS;
-      const needsAffectionReminder =
-        noAffectionMs >= AFFECTION_REMINDER_IDLE_MS ||
-        (pet.mentalEnergy < 38 && noAffectionMs >= 120_000);
+      const lackingDirectAttention =
+        directIdleMs >= AFFECTION_REMINDER_IDLE_MS ||
+        noAffectionMs >= AFFECTION_REMINDER_IDLE_MS;
 
-      if (
-        needsAffectionReminder &&
-        noKnockCooldownOk &&
-        idleMs < TOK_TOK_IDLE_MS - 45_000
-      ) {
+      if (lackingDirectAttention && noKnockCooldownOk) {
         triggerScreenApproach('approach_no_knock', 'lack_of_affection');
       }
-    }, 10_000);
+    }, 5_000);
     return () => window.clearInterval(timer);
   }, [
     activeScene,
@@ -6667,6 +6964,12 @@ export default function App() {
       persistPetSnapshot(pet);
       soundFx.playPlace();
       addFloatingNotice(pet.x, pet.y - 34, `🎨 Piso de ${roomName} renovado!`, '#D97706');
+      recordCoinPurchaseRef.current?.({
+        amount: cost,
+        itemName: `Piso ${styleName}`,
+        category: 'decor',
+        disagreedByPet: cost >= 200,
+      });
     },
     [addFloatingNotice, persistPetSnapshot, triggerHudBubble]
   );
@@ -6836,6 +7139,11 @@ export default function App() {
         `+1 ${item.emoji} ${item.name} na Geladeira`,
         '#059669'
       );
+      recordCoinPurchaseRef.current?.({
+        amount: item.price,
+        itemName: item.name,
+        category: 'snack',
+      });
     },
     [addFloatingNotice, syncFridgeFoodStock]
   );
@@ -6862,6 +7170,11 @@ export default function App() {
         `+1 ${meta.emoji} ${meta.name} na Despensa`,
         '#059669'
       );
+      recordCoinPurchaseRef.current?.({
+        amount: meta.price,
+        itemName: meta.name,
+        category: 'general',
+      });
     },
     [addFloatingNotice]
   );
@@ -6888,6 +7201,11 @@ export default function App() {
         `📖 Receita aprendida: ${recipe.emoji} ${recipe.name}!`,
         '#D97706'
       );
+      recordCoinPurchaseRef.current?.({
+        amount: recipe.bookPrice,
+        itemName: `Livro ${recipe.name}`,
+        category: 'general',
+      });
     },
     [addFloatingNotice]
   );
@@ -7351,6 +7669,12 @@ export default function App() {
       triggerHudBubble('Que petisco delicioso! Obrigado!', 'speech');
       setCityMapOpen(true);
     }
+    recordCoinPurchaseRef.current?.({
+      amount: 10,
+      itemName: 'Petisco Saudável',
+      category: 'snack',
+      disagreedByPet: pet.hunger >= 90,
+    });
   };
 
   const handleBuySeed = (seed: SeedType) => {
@@ -7378,6 +7702,11 @@ export default function App() {
       `🌱 +1 ${info.name} na mochila!`,
       '#16A34A'
     );
+    recordCoinPurchaseRef.current?.({
+      amount: info.price,
+      itemName: info.name,
+      category: 'general',
+    });
   };
 
   const handlePlantOwnedSeedOnPlot = useCallback(
@@ -7569,6 +7898,12 @@ export default function App() {
     persistPetSnapshot(pet);
     soundFx.playCoin();
     addFloatingNotice(pet.x, pet.y - 30, `${item?.name ?? acc} equipado!`, '#D97706');
+    recordCoinPurchaseRef.current?.({
+      amount: price,
+      itemName: item?.name ?? acc,
+      category: 'accessory',
+      disagreedByPet: true,
+    });
   };
 
   const handleBuyEspresso = () => {
@@ -7609,6 +7944,12 @@ export default function App() {
       triggerHudBubble(`+2 ⚡ Bateria Social (${nextBattery.energy}/${SOCIAL_BATTERY_MAX})`, 'speech');
       setCityMapOpen(true);
     }
+    recordCoinPurchaseRef.current?.({
+      amount: 350,
+      itemName: 'Café Expresso',
+      category: 'espresso',
+      disagreedByPet: true,
+    });
   };
 
   const handleSelectWorkGig = (gig: WorkGig) => {
@@ -10417,69 +10758,117 @@ export default function App() {
         hideFloatingLauncher
       />
 
-      {activeScene === 'home' && screenApproach && (
-        <div
-          role="dialog"
-          aria-live="polite"
-          aria-label={`Fala de ${hudStats.name}`}
-          className="pointer-events-none fixed inset-x-0 bottom-[252px] sm:bottom-[234px] z-[19] flex justify-center px-3"
-        >
+      {activeScene === 'home' && screenApproach && (() => {
+        const dockedTop = Boolean(
+          shopOpen ||
+            chatOpen ||
+            profileOpen ||
+            mailboxOpen ||
+            workGateOpen ||
+            cityMapOpen ||
+            galleryOpen ||
+            repairModal.open ||
+            cleaningMessId ||
+            tvChannelModalId ||
+            fridgeModalId ||
+            cookingStoveId ||
+            lakeActionOpen ||
+            quickGigOpen ||
+            easelModalOpen ||
+            collabOpen
+        );
+        const bathFixture =
+          screenApproach.reason === 'dirty_bath_fourth_wall'
+            ? furniture.find((f) => isBathFixtureFurniture(f.type) && !f.isBroken) ?? null
+            : null;
+        const headerBadge =
+          screenApproach.mode === 'tok_tok_idle'
+            ? `🪟 ${hudStats.name} bateu na tela`
+            : screenApproach.reason === 'overspending_fourth_wall'
+              ? `💸 ${hudStats.name} tá de olho nas moedas`
+              : screenApproach.reason === 'dirty_bath_fourth_wall'
+                ? `🫧 ${hudStats.name} quer banho agora`
+                : screenApproach.reason === 'reactive_speech'
+                  ? `💬 ${hudStats.name} falou com você`
+                  : `💬 ${hudStats.name} se aproximou`;
+
+        return (
           <div
-            className={`relative max-w-[min(430px,92vw)] rounded-3xl px-4 py-3 sm:px-5 sm:py-3.5 border-2 shadow-[0_16px_36px_rgba(27,22,18,0.28)] transition-all duration-200 ${
-              screenApproach.tone === 'grumpy'
-                ? 'bg-[#FFF7F5] border-rose-300'
-                : screenApproach.tone === 'serious'
-                  ? 'bg-[#F8FAFC] border-slate-300'
-                  : 'bg-[#FFFDF9] border-[#D6C3A5]'
+            role="dialog"
+            aria-live="polite"
+            aria-label={`Fala de ${hudStats.name}`}
+            className={`pointer-events-none fixed inset-x-0 flex justify-center px-3 ${
+              dockedTop
+                ? 'top-16 sm:top-20 z-[55]'
+                : 'bottom-[252px] sm:bottom-[234px] z-[19]'
             }`}
           >
-            <div className="flex items-center justify-between gap-2 mb-1">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[#6C6054]">
-                {screenApproach.mode === 'tok_tok_idle'
-                  ? `🪟 ${hudStats.name} bateu na tela`
-                  : `💬 ${hudStats.name} se aproximou`}
-              </span>
-              <button
-                type="button"
-                onClick={dismissScreenApproach}
-                aria-label="Fechar fala do pet"
-                className="pointer-events-auto w-6 h-6 rounded-full flex items-center justify-center text-[#6C6054] hover:text-[#2B2520] hover:bg-black/5 transition-colors cursor-pointer text-xs font-bold"
-              >
-                ✕
-              </button>
-            </div>
-            <p className="text-sm sm:text-[15px] font-semibold text-[#2B2520] leading-snug break-words">
-              {screenApproach.text}
-            </p>
-            <div className="mt-2.5 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={dismissScreenApproach}
-                className="pointer-events-auto px-3 py-1.5 rounded-xl bg-white/90 border border-[#DFD5C5] text-xs font-semibold text-[#5A4F45] hover:bg-[#F3ECE1] transition-colors cursor-pointer"
-              >
-                Agora não
-              </button>
-              <button
-                type="button"
-                onClick={handleScreenApproachPet}
-                className="pointer-events-auto px-3.5 py-1.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
-              >
-                💗 Fazer carinho (+Afinidade)
-              </button>
-            </div>
-            <span
-              aria-hidden="true"
-              className={`absolute -bottom-[8px] left-1/2 -translate-x-1/2 w-4 h-4 rotate-45 border-r-2 border-b-2 ${
+            <div
+              className={`relative max-w-[min(430px,92vw)] rounded-3xl px-4 py-3 sm:px-5 sm:py-3.5 border-2 shadow-[0_16px_36px_rgba(27,22,18,0.28)] transition-all duration-200 ${
                 screenApproach.tone === 'grumpy'
                   ? 'bg-[#FFF7F5] border-rose-300'
                   : screenApproach.tone === 'serious'
                     ? 'bg-[#F8FAFC] border-slate-300'
                     : 'bg-[#FFFDF9] border-[#D6C3A5]'
               }`}
-            />
+            >
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-[#6C6054]">
+                  {headerBadge}
+                </span>
+                <button
+                  type="button"
+                  onClick={dismissScreenApproach}
+                  aria-label="Fechar fala do pet"
+                  className="pointer-events-auto w-6 h-6 rounded-full flex items-center justify-center text-[#6C6054] hover:text-[#2B2520] hover:bg-black/5 transition-colors cursor-pointer text-xs font-bold"
+                >
+                  ✕
+                </button>
+              </div>
+              <p className="text-sm sm:text-[15px] font-semibold text-[#2B2520] leading-snug break-words">
+                {screenApproach.text}
+              </p>
+              <div className="mt-2.5 flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={dismissScreenApproach}
+                  className="pointer-events-auto px-3 py-1.5 rounded-xl bg-white/90 border border-[#DFD5C5] text-xs font-semibold text-[#5A4F45] hover:bg-[#F3ECE1] transition-colors cursor-pointer"
+                >
+                  Agora não
+                </button>
+                {bathFixture && (
+                  <button
+                    type="button"
+                    onClick={() => handleSendToBath(bathFixture.id)}
+                    className="pointer-events-auto px-3.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
+                  >
+                    🛁 Mandar pro banho
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleScreenApproachPet}
+                  className="pointer-events-auto px-3.5 py-1.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
+                >
+                  💗 Fazer carinho (+Afinidade)
+                </button>
+              </div>
+              {!dockedTop && (
+                <span
+                  aria-hidden="true"
+                  className={`absolute -bottom-[8px] left-1/2 -translate-x-1/2 w-4 h-4 rotate-45 border-r-2 border-b-2 ${
+                    screenApproach.tone === 'grumpy'
+                      ? 'bg-[#FFF7F5] border-rose-300'
+                      : screenApproach.tone === 'serious'
+                        ? 'bg-[#F8FAFC] border-slate-300'
+                        : 'bg-[#FFFDF9] border-[#D6C3A5]'
+                  }`}
+                />
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       <InventoryBar
         coins={coins}
