@@ -119,6 +119,7 @@ interface ShopModalProps {
   isOpen: boolean;
   storeVenue: StoreVenue;
   initialTab?: ShopTab;
+  inCity?: boolean;
   onClose: () => void;
   coins: number;
   careerLevel: number;
@@ -349,6 +350,7 @@ export const ShopModal: React.FC<ShopModalProps> = ({
   isOpen,
   storeVenue,
   initialTab,
+  inCity = false,
   onClose,
   coins,
   careerLevel,
@@ -534,6 +536,15 @@ export const ShopModal: React.FC<ShopModalProps> = ({
               <Coins className="w-3.5 h-3.5 text-amber-600" />
               {coins}
             </span>
+            {inCity && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#2B2520] text-[#FAF7F2] text-xs font-bold hover:bg-[#3D352E] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                🏙️ Voltar à Cidade
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}

@@ -13,6 +13,7 @@ import {
 import {
   CITY_HOUSES,
   CITY_LANDMARKS,
+  WORK_CONTEXT_META,
   type CityHouse,
   type CityLandmark,
   type CityWorkContext,
@@ -20,6 +21,15 @@ import {
 import type { AccessoryStyle, PetAppearance, Vec2 } from '../types/game';
 import type { ShopTab, StoreVenue } from './ShopModal';
 import { PetPortrait } from './PetPortrait';
+
+export type CityPlaceId =
+  | 'home'
+  | 'mercado'
+  | 'loja_moveis'
+  | 'parque'
+  | 'prefeitura'
+  | 'laboratorio'
+  | 'bairro';
 
 interface CityMapModalProps {
   isOpen: boolean;
@@ -30,6 +40,8 @@ interface CityMapModalProps {
   isWorking: boolean;
   hasGardeningKit: boolean;
   hasFishingKit: boolean;
+  initialPetPos?: Vec2;
+  onPetMapPosChange?: (pos: Vec2, placeId: CityPlaceId) => void;
   onGoHome: () => void;
   onEnterPark: () => void;
   onOpenShop: (venue: StoreVenue, tab: ShopTab) => void;
@@ -375,19 +387,21 @@ export const CityMapModal: React.FC<CityMapModalProps> = ({
   isWorking,
   hasGardeningKit,
   hasFishingKit,
+  initialPetPos,
+  onPetMapPosChange,
   onGoHome,
   onEnterPark,
   onOpenShop,
   onOpenWorkContext,
 }) => {
   const [selectedHouse, setSelectedHouse] = useState<CityHouse | null>(null);
-  const [mercadoModalOpen, setMercadoModalOpen] = useState(false);
+  const [arrivalMenu, setArrivalMenu] = useState<WalkAction | null>(null);
 
-  const [petPos, setPetPos] = useState<Vec2>({ x: PLAYER_HOME.doorX, y: PLAYER_HOME.doorY });
+  const [petPos, setPetPos] = useState<Vec2>(() => initialPetPos ?? { x: PLAYER_HOME.doorX, y: PLAYER_HOME.doorY });
   const [walkingTarget, setWalkingTarget] = useState<WalkAction | null>(null);
   const [isWalking, setIsWalking] = useState(false);
 
-  const petPosRef = useRef<Vec2>({ x: PLAYER_HOME.doorX, y: PLAYER_HOME.doorY });
+  const petPosRef = useRef<Vec2>(initialPetPos ?? { x: PLAYER_HOME.doorX, y: PLAYER_HOME.doorY });
   const waypointsRef = useRef<Vec2[]>([]);
   const pendingActionRef = useRef<WalkAction | null>(null);
 
@@ -399,8 +413,21 @@ export const CityMapModal: React.FC<CityMapModalProps> = ({
   onOpenShopRef.current = onOpenShop;
   const onOpenWorkContextRef = useRef(onOpenWorkContext);
   onOpenWorkContextRef.current = onOpenWorkContext;
+  const onPetMapPosChangeRef = useRef(onPetMapPosChange);
+  onPetMapPosChangeRef.current = onPetMapPosChange;
+  const initialPetPosRef = useRef(initialPetPos);
+  initialPetPosRef.current = initialPetPos;
 
-  // Reset pet avatar to front of player's house whenever map opens
+  const resolvePlaceIdForAction = (action: WalkAction): CityPlaceId => {
+    if (action.kind === 'home') return 'home';
+    if (action.kind === 'mercado') return 'mercado';
+    if (action.kind === 'loja_moveis') return 'loja_moveis';
+    if (action.kind === 'park') return 'parque';
+    if (action.kind === 'work') return action.workContext === 'laboratorio' ? 'laboratorio' : 'prefeitura';
+    return 'bairro';
+  };
+
+  // Preserve current city position when opening map (defaulting to player's house door if home)
   useEffect(() => {
     if (!isOpen) {
       waypointsRef.current = [];
@@ -409,7 +436,7 @@ export const CityMapModal: React.FC<CityMapModalProps> = ({
       setIsWalking(false);
       return;
     }
-    const startPos = { x: PLAYER_HOME.doorX, y: PLAYER_HOME.doorY };
+    const startPos = initialPetPosRef.current ?? { x: PLAYER_HOME.doorX, y: PLAYER_HOME.doorY };
     petPosRef.current = startPos;
     setPetPos(startPos);
     waypointsRef.current = [];
@@ -417,7 +444,7 @@ export const CityMapModal: React.FC<CityMapModalProps> = ({
     setWalkingTarget(null);
     setIsWalking(false);
     setSelectedHouse(null);
-    setMercadoModalOpen(false);
+    setArrivalMenu(null);
   }, [isOpen]);
 
   // Smooth street/sidewalk walking animation loop inside the city map
@@ -430,19 +457,17 @@ export const CityMapModal: React.FC<CityMapModalProps> = ({
       pendingActionRef.current = null;
       setWalkingTarget(null);
       setIsWalking(false);
+      const arrivedPos = { x: action.doorX, y: action.doorY };
+      petPosRef.current = arrivedPos;
+      setPetPos(arrivedPos);
+      onPetMapPosChangeRef.current?.(arrivedPos, resolvePlaceIdForAction(action));
 
       if (action.kind === 'home') {
         onGoHomeRef.current();
-      } else if (action.kind === 'park') {
-        onEnterParkRef.current();
-      } else if (action.kind === 'mercado') {
-        setMercadoModalOpen(true);
-      } else if (action.kind === 'loja_moveis') {
-        onOpenShopRef.current('loja_moveis', 'furniture');
-      } else if (action.kind === 'work') {
-        onOpenWorkContextRef.current(action.workContext);
       } else if (action.kind === 'house') {
         setSelectedHouse(action.house);
+      } else {
+        setArrivalMenu(action);
       }
     };
 
@@ -495,23 +520,21 @@ export const CityMapModal: React.FC<CityMapModalProps> = ({
 
   const startWalkToAction = (action: WalkAction) => {
     setSelectedHouse(null);
-    setMercadoModalOpen(false);
+    setArrivalMenu(null);
     const cur = petPosRef.current;
     const dist = Math.hypot(action.doorX - cur.x, action.doorY - cur.y);
 
     if (dist <= 6) {
+      const arrivedPos = { x: action.doorX, y: action.doorY };
+      petPosRef.current = arrivedPos;
+      setPetPos(arrivedPos);
+      onPetMapPosChange?.(arrivedPos, resolvePlaceIdForAction(action));
       if (action.kind === 'home') {
         onGoHome();
-      } else if (action.kind === 'park') {
-        onEnterPark();
-      } else if (action.kind === 'mercado') {
-        setMercadoModalOpen(true);
-      } else if (action.kind === 'loja_moveis') {
-        onOpenShop('loja_moveis', 'furniture');
-      } else if (action.kind === 'work') {
-        onOpenWorkContext(action.workContext);
       } else if (action.kind === 'house') {
         setSelectedHouse(action.house);
+      } else {
+        setArrivalMenu(action);
       }
       return;
     }
@@ -626,10 +649,10 @@ export const CityMapModal: React.FC<CityMapModalProps> = ({
             <button
               type="button"
               onClick={() => handleHouseClick(PLAYER_HOME)}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#2B2520] text-[#FAF7F2] text-xs font-bold hover:bg-[#3D352E] cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-[#2B2520] text-[#FAF7F2] text-xs font-bold hover:bg-[#3D352E] cursor-pointer whitespace-nowrap"
             >
               <Home className="w-3.5 h-3.5" />
-              Voltar p/ Casa
+              <span>Voltar p/ Casa</span>
             </button>
             <button
               type="button"
@@ -1211,106 +1234,298 @@ export const CityMapModal: React.FC<CityMapModalProps> = ({
           </div>
         )}
 
-        {/* Mercadinho Choice Card Overlay (scoped strictly to Mercado) */}
-        {mercadoModalOpen && (
+        {/* Contextual Entrance Menu Overlay upon arrival at any City Location */}
+        {arrivalMenu && arrivalMenu.kind !== 'home' && arrivalMenu.kind !== 'house' && (
           <div
             className="absolute inset-0 z-20 flex items-center justify-center p-4 bg-[#1B1612]/45 backdrop-blur-[1px]"
             onClick={(e) => {
-              if (e.target === e.currentTarget) setMercadoModalOpen(false);
+              if (e.target === e.currentTarget) setArrivalMenu(null);
             }}
           >
             <div className="w-full max-w-md bg-[#FAF7F2] border-2 border-[#DFD5C5] rounded-3xl shadow-2xl p-5 space-y-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="w-11 h-11 rounded-2xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0">
-                    <ShoppingCart className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="font-display font-bold text-base text-[#2B2520]">
-                      🛒 Mercadinho do Bairro
-                    </h3>
-                    <p className="text-xs text-[#6C6054]">
-                      Escolha se quer fazer compras para a casa ou trabalhar no mercado.
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setMercadoModalOpen(false)}
-                  aria-label="Fechar opções do mercadinho"
-                  className="p-1.5 rounded-xl text-[#6C6054] hover:bg-[#E5DDD0] cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="space-y-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMercadoModalOpen(false);
-                    onOpenShop('mercado', 'food');
-                  }}
-                  className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-emerald-700 text-white hover:bg-emerald-800 transition-colors cursor-pointer text-left shadow-xs"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <ShoppingBag className="w-5 h-5 shrink-0" />
-                    <div>
-                      <p className="font-display font-bold text-sm">
-                        🛍️ Entrar no Mercadinho
-                      </p>
-                      <p className="text-[11px] text-emerald-100">
-                        Comidas prontas, ingredientes, livros de receitas e sementes
-                      </p>
+              {arrivalMenu.kind === 'mercado' && (
+                <>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="w-11 h-11 rounded-2xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0">
+                        <ShoppingCart className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h3 className="font-display font-bold text-base text-[#2B2520]">
+                          🛒 Mercadinho do Bairro
+                        </h3>
+                        <p className="text-xs text-[#6C6054]">
+                          {petName} chegou em frente ao mercado. Escolha o que fazer agora:
+                        </p>
+                      </div>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => setArrivalMenu(null)}
+                      aria-label="Voltar ao mapa"
+                      className="p-1.5 rounded-xl text-[#6C6054] hover:bg-[#E5DDD0] cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
                   </div>
-                </button>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMercadoModalOpen(false);
-                      onOpenShop('mercado', 'recipes');
-                    }}
-                    className="px-3 py-2 rounded-xl bg-white border border-[#DFD5C5] text-[#2B2520] text-xs font-semibold hover:bg-[#F5EFE6] cursor-pointer"
-                  >
-                    📖 Ingredientes &amp; Receitas
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMercadoModalOpen(false);
-                      onOpenShop('mercado', 'seeds');
-                    }}
-                    className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-white border border-[#DFD5C5] text-[#2B2520] text-xs font-semibold hover:bg-[#F5EFE6] cursor-pointer"
-                  >
-                    <Sprout className="w-3.5 h-3.5 text-lime-700" />
-                    Sementes {hasGardeningKit ? '' : '(Kit)'}
-                  </button>
-                </div>
+                  <div className="space-y-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setArrivalMenu(null);
+                        onOpenShop('mercado', 'food');
+                      }}
+                      className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-emerald-700 text-white hover:bg-emerald-800 transition-colors cursor-pointer text-left shadow-xs"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <ShoppingBag className="w-5 h-5 shrink-0" />
+                        <div>
+                          <p className="font-display font-bold text-sm">
+                            🛍️ Entrar no Mercadinho
+                          </p>
+                          <p className="text-[11px] text-emerald-100">
+                            Comidas prontas, ingredientes, livros de receitas e sementes
+                          </p>
+                        </div>
+                      </div>
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMercadoModalOpen(false);
-                    onOpenWorkContext('mercado');
-                  }}
-                  className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-amber-600 text-white hover:bg-amber-700 transition-colors cursor-pointer text-left shadow-xs"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Briefcase className="w-5 h-5 shrink-0" />
-                    <div>
-                      <p className="font-display font-bold text-sm">
-                        💼 Trabalhar no Mercado
-                      </p>
-                      <p className="text-[11px] text-amber-100">
-                        Turnos de 2h/4h/8h e bico Separador Express (Carisma &amp; Culinária)
-                      </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setArrivalMenu(null);
+                          onOpenShop('mercado', 'recipes');
+                        }}
+                        className="px-3 py-2 rounded-xl bg-white border border-[#DFD5C5] text-[#2B2520] text-xs font-semibold hover:bg-[#F5EFE6] cursor-pointer"
+                      >
+                        📖 Ingredientes &amp; Receitas
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setArrivalMenu(null);
+                          onOpenShop('mercado', 'seeds');
+                        }}
+                        className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-white border border-[#DFD5C5] text-[#2B2520] text-xs font-semibold hover:bg-[#F5EFE6] cursor-pointer"
+                      >
+                        <Sprout className="w-3.5 h-3.5 text-lime-700" />
+                        Sementes {hasGardeningKit ? '' : '(Kit)'}
+                      </button>
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setArrivalMenu(null);
+                        onOpenWorkContext('mercado');
+                      }}
+                      className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-amber-600 text-white hover:bg-amber-700 transition-colors cursor-pointer text-left shadow-xs"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <Briefcase className="w-5 h-5 shrink-0" />
+                        <div>
+                          <p className="font-display font-bold text-sm">
+                            💼 Trabalhar no Mercado
+                          </p>
+                          <p className="text-[11px] text-amber-100">
+                            Turnos de 2h/4h/8h e bico Separador Express (Carisma &amp; Culinária)
+                          </p>
+                        </div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setArrivalMenu(null)}
+                      className="w-full py-2.5 rounded-xl bg-[#EFE8DC] text-[#2B2520] text-xs font-bold hover:bg-[#E5DDD0] cursor-pointer"
+                    >
+                      ↩️ Voltar ao Mapa da Cidade
+                    </button>
                   </div>
-                </button>
-              </div>
+                </>
+              )}
+
+              {arrivalMenu.kind === 'loja_moveis' && (
+                <>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="w-11 h-11 rounded-2xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
+                        <ShoppingBag className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h3 className="font-display font-bold text-base text-[#2B2520]">
+                          🛋️ Loja de Móveis &amp; Ferramentas
+                        </h3>
+                        <p className="text-xs text-[#6C6054]">
+                          {petName} chegou em frente à loja. O que deseja ver primeiro?
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setArrivalMenu(null)}
+                      aria-label="Voltar ao mapa"
+                      className="p-1.5 rounded-xl text-[#6C6054] hover:bg-[#E5DDD0] cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setArrivalMenu(null);
+                        onOpenShop('loja_moveis', 'furniture');
+                      }}
+                      className="w-full flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-amber-600 text-white hover:bg-amber-700 transition-colors cursor-pointer text-left shadow-xs"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <ShoppingBag className="w-5 h-5 shrink-0" />
+                        <div>
+                          <p className="font-display font-bold text-sm">
+                            🛋️ Entrar na Loja de Móveis
+                          </p>
+                          <p className="text-[11px] text-amber-100">
+                            Móveis, eletros, reformas, kits de quintal e acessórios
+                          </p>
+                        </div>
+                      </div>
+                    </button>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setArrivalMenu(null);
+                          onOpenShop('loja_moveis', 'expansion');
+                        }}
+                        className="px-3 py-2 rounded-xl bg-white border border-[#DFD5C5] text-[#2B2520] text-xs font-semibold hover:bg-[#F5EFE6] cursor-pointer"
+                      >
+                        📐 Ampliação &amp; Pisos
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setArrivalMenu(null);
+                          onOpenShop('loja_moveis', 'tools_yard');
+                        }}
+                        className="px-3 py-2 rounded-xl bg-white border border-[#DFD5C5] text-[#2B2520] text-xs font-semibold hover:bg-[#F5EFE6] cursor-pointer"
+                      >
+                        🌱 Kits &amp; Quintal
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setArrivalMenu(null)}
+                      className="w-full py-2.5 rounded-xl bg-[#EFE8DC] text-[#2B2520] text-xs font-bold hover:bg-[#E5DDD0] cursor-pointer"
+                    >
+                      ↩️ Voltar ao Mapa da Cidade
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {arrivalMenu.kind === 'park' && (
+                <>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="w-11 h-11 rounded-2xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0 text-xl">
+                        🌳
+                      </div>
+                      <div>
+                        <h3 className="font-display font-bold text-base text-[#2B2520]">
+                          🌳 Parque Municipal
+                        </h3>
+                        <p className="text-xs text-[#6C6054]">
+                          {petName} chegou à entrada do parque! Lago, ponte, bancos e trilha verde estão abertos.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setArrivalMenu(null)}
+                      aria-label="Voltar ao mapa"
+                      className="p-1.5 rounded-xl text-[#6C6054] hover:bg-[#E5DDD0] cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setArrivalMenu(null);
+                        onEnterPark();
+                      }}
+                      className="w-full flex items-center justify-center gap-2 p-3.5 rounded-2xl bg-emerald-700 text-white hover:bg-emerald-800 transition-colors cursor-pointer font-display font-bold text-sm shadow-xs"
+                    >
+                      🌳 Entrar no Parque
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setArrivalMenu(null)}
+                      className="w-full py-2.5 rounded-xl bg-[#EFE8DC] text-[#2B2520] text-xs font-bold hover:bg-[#E5DDD0] cursor-pointer"
+                    >
+                      ↩️ Voltar ao Mapa da Cidade
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {arrivalMenu.kind === 'work' && (() => {
+                const meta = WORK_CONTEXT_META[arrivalMenu.workContext];
+                return (
+                  <>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div className="w-11 h-11 rounded-2xl bg-indigo-100 text-indigo-800 flex items-center justify-center shrink-0 text-xl">
+                          {meta.emoji}
+                        </div>
+                        <div>
+                          <h3 className="font-display font-bold text-base text-[#2B2520]">
+                            {meta.emoji} {meta.title}
+                          </h3>
+                          <p className="text-xs text-[#6C6054]">{meta.subtitle}</p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setArrivalMenu(null)}
+                        aria-label="Voltar ao mapa"
+                        className="p-1.5 rounded-xl text-[#6C6054] hover:bg-[#E5DDD0] cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setArrivalMenu(null);
+                          onOpenWorkContext(arrivalMenu.workContext);
+                        }}
+                        className="w-full flex items-center justify-center gap-2 p-3.5 rounded-2xl bg-indigo-700 text-white hover:bg-indigo-800 transition-colors cursor-pointer font-display font-bold text-sm shadow-xs"
+                      >
+                        <Briefcase className="w-4 h-4" />
+                        Entrar · Ver Vagas e Trabalhar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setArrivalMenu(null)}
+                        className="w-full py-2.5 rounded-xl bg-[#EFE8DC] text-[#2B2520] text-xs font-bold hover:bg-[#E5DDD0] cursor-pointer"
+                      >
+                        ↩️ Voltar ao Mapa da Cidade
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           </div>
         )}

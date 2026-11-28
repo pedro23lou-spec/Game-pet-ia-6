@@ -100,6 +100,8 @@ export interface RenderOptions {
   hasGardeningKit?: boolean;
   hoveredPlotId: string | null;
   hoveredGate: boolean;
+  petOutInCityLabel?: string | null;
+  gateSwingOpen?: boolean;
   hoveredPond?: boolean;
   lakeCooldownMs?: number;
   pondSplashUntil?: number;
@@ -748,7 +750,9 @@ function drawGardenPlots(
 function drawWorkGate(
   ctx: CanvasRenderingContext2D,
   pet: PetState,
-  hoveredGate: boolean
+  hoveredGate: boolean,
+  petOutInCityLabel?: string | null,
+  gateSwingOpen = false
 ): void {
   const gx = WORK_GATE.x;
   const gy = WORK_GATE.y;
@@ -760,13 +764,18 @@ function drawWorkGate(
   drawRoundedRect(ctx, gx - 10, gy + 32, 16, 16, 4);
   ctx.fill();
 
-  // Swinging gate bar
+  // Swinging gate bar (swings open when pet passes through)
   ctx.strokeStyle = hoveredGate ? '#F59E0B' : '#B47E52';
   ctx.lineWidth = 6;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(gx - 2, gy - 36);
-  ctx.lineTo(gx - 2, gy + 36);
+  if (gateSwingOpen) {
+    ctx.moveTo(gx - 2, gy - 36);
+    ctx.lineTo(gx - 38, gy - 12);
+  } else {
+    ctx.moveTo(gx - 2, gy - 36);
+    ctx.lineTo(gx - 2, gy + 36);
+  }
   ctx.stroke();
 
   // Wooden signpost
@@ -796,6 +805,13 @@ function drawWorkGate(
     ctx.fill();
     ctx.fillStyle = '#FFFFFF';
     ctx.fillText(badge, gx - bw / 2 - 14, gy);
+  } else if (petOutInCityLabel) {
+    const bw = ctx.measureText(petOutInCityLabel).width + 18;
+    drawRoundedRect(ctx, gx - bw - 14, gy - 12, bw, 24, 8);
+    ctx.fillStyle = '#0369A1';
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText(petOutInCityLabel, gx - bw / 2 - 14, gy);
   }
 }
 
@@ -3792,8 +3808,13 @@ export function drawPetCharacter(opts: DrawPetCharacterOptions): void {
   ctx.restore();
 }
 
-function drawPet(ctx: CanvasRenderingContext2D, pet: PetState, timeSec: number): void {
-  if (pet.state === 'WORKING') {
+function drawPet(
+  ctx: CanvasRenderingContext2D,
+  pet: PetState,
+  timeSec: number,
+  hidePetInCity = false
+): void {
+  if (pet.state === 'WORKING' || hidePetInCity) {
     return;
   }
 
@@ -4385,6 +4406,8 @@ export function renderWorldCanvas(opts: RenderOptions): void {
     hasGardeningKit = true,
     hoveredPlotId,
     hoveredGate,
+    petOutInCityLabel = null,
+    gateSwingOpen = false,
     hoveredPond = false,
     lakeCooldownMs = 0,
     pondSplashUntil = 0,
@@ -4439,7 +4462,7 @@ export function renderWorldCanvas(opts: RenderOptions): void {
 
   drawFloors(ctx, houseTier, roomFloors);
   drawGardenPlots(ctx, gardenPlots, activeSeedToPlant, hoveredPlotId, timeSec, hasGardeningKit);
-  drawWorkGate(ctx, pet, hoveredGate);
+  drawWorkGate(ctx, pet, hoveredGate, petOutInCityLabel, gateSwingOpen);
   drawStaticProps(ctx, timeSec, hoveredPond, lakeCooldownMs, pondSplashUntil > Date.now(), houseTier);
   drawWalls(ctx, houseTier);
   drawHungArtworks(ctx, artworks, houseTier);
@@ -4564,8 +4587,8 @@ export function renderWorldCanvas(opts: RenderOptions): void {
     drawFurnitureItem(ctx, previewItem, timeSec, false, false, false, 0.78);
   }
 
-  drawPet(ctx, pet, timeSec);
-  if (pet.state === 'USING_TOILET') {
+  drawPet(ctx, pet, timeSec, Boolean(petOutInCityLabel));
+  if (pet.state === 'USING_TOILET' && !petOutInCityLabel) {
     drawToiletCensorBlur(ctx, pet.x, pet.y, timeSec);
   }
   drawGardenButterflies(ctx, timeOfDay, weather, timeSec);

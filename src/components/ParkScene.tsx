@@ -692,7 +692,7 @@ export const ParkScene: React.FC<ParkSceneProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl bg-[#FAF7F2]/95 border border-[#DFD5C5] text-[#2B2520] text-xs font-bold shadow-md hover:bg-[#F5EFE6] cursor-pointer"
           >
             <MapPin className="w-3.5 h-3.5 text-emerald-700" />
-            🗺️ Minimapa
+            🏙️ Voltar para a Cidade
           </button>
           <button
             type="button"

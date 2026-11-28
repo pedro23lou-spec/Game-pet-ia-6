@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArtGalleryModal } from './components/ArtGalleryModal';
 import { BasketballMinigameModal } from './components/BasketballMinigameModal';
 import { ChatDrawer } from './components/ChatDrawer';
-import { CityMapModal } from './components/CityMapModal';
+import { CityMapModal, type CityPlaceId } from './components/CityMapModal';
 import { CleaningMinigameModal } from './components/CleaningMinigameModal';
 import { CollaborativeCanvasModal } from './components/CollaborativeCanvasModal';
 import { CompanionCreatorModal } from './components/CompanionCreatorModal';
@@ -28,7 +28,7 @@ import { type SimTimeScale, TopHud } from './components/TopHud';
 import { TvChannelModal } from './components/TvChannelModal';
 import { WishesPanel } from './components/WishesPanel';
 import { computeEarlyAbandonPayout, WorkGateModal } from './components/WorkGateModal';
-import type { CityWorkContext } from './world/cityData';
+import { CITY_HOUSES, type CityWorkContext } from './world/cityData';
 import type { PetMoodEmotion, ScreenApproachRenderState } from './world/canvasRenderer';
 import {
   applyHiddenFurnitureDamage,
@@ -179,6 +179,7 @@ import {
 } from './world/canvasRenderer';
 import {
   ACCESSORY_SHOP_ITEMS,
+  buildReturnFromGatePath,
   canPlaceFurniture,
   computeHouseComfortIndex,
   DEFAULT_APPEARANCE,
@@ -191,6 +192,7 @@ import {
   GARDEN_PLOT_TEMPLATES,
   getApplianceTierBonus,
   getFurnitureSellPrice,
+  getGateExitSpawn,
   getMaxHouseTierForLevel,
   getRandomIndoorWalkablePoint,
   getRoomComfortBonus,
@@ -1758,9 +1760,26 @@ export default function App() {
   } | null>(null);
   const promotionBannerTimerRef = useRef<number | null>(null);
   const [workGateOpen, setWorkGateOpen] = useState(false);
+  const workGateOpenRef = useRef(false);
+  workGateOpenRef.current = workGateOpen;
   const [workContext, setWorkContext] = useState<CityWorkContext>('all');
   const [cityMapOpen, setCityMapOpen] = useState(false);
+  const cityMapOpenRef = useRef(false);
+  cityMapOpenRef.current = cityMapOpen;
   const [activeScene, setActiveScene] = useState<'home' | 'park'>('home');
+  const activeSceneRef = useRef<'home' | 'park'>('home');
+  activeSceneRef.current = activeScene;
+  const [petCityLocation, setPetCityLocation] = useState<CityPlaceId>('home');
+  const petCityLocationRef = useRef<CityPlaceId>('home');
+  petCityLocationRef.current = petCityLocation;
+  const [cityMapPetPos, setCityMapPetPos] = useState<Vec2>(() => ({
+    x: CITY_HOUSES[0].doorX,
+    y: CITY_HOUSES[0].doorY,
+  }));
+  const gateSwingUntilRef = useRef<number>(0);
+  const returningHomeFromGateRef = useRef<boolean>(false);
+  const shopOpenRef = useRef(false);
+  shopOpenRef.current = shopOpen;
   const [quickGigOpen, setQuickGigOpen] = useState(false);
   const [wishesOpen, setWishesOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -4206,7 +4225,28 @@ export default function App() {
       const autoAiBlocked = !canRunAutonomousAi();
       const autoPaintAllowed = canRunAutonomousPaint();
       const prevPetState = petRef.current.state;
-      stepPetSimulation(
+      const isPetOutInCity =
+        petCityLocationRef.current !== 'home' && !returningHomeFromGateRef.current;
+      const pauseIndoorWandering =
+        petRef.current.state !== 'WORKING' &&
+        (isPetOutInCity ||
+          cityMapOpenRef.current ||
+          shopOpenRef.current ||
+          workGateOpenRef.current ||
+          activeSceneRef.current === 'park');
+
+      if (pauseIndoorWandering) {
+        const pausedPet = petRef.current;
+        pausedPet.vx = 0;
+        pausedPet.vy = 0;
+        if (pausedPet.bubbleTimer > 0) {
+          pausedPet.bubbleTimer = Math.max(0, pausedPet.bubbleTimer - dtReal);
+          if (pausedPet.bubbleTimer <= 0) {
+            pausedPet.bubbleText = null;
+          }
+        }
+      } else {
+        stepPetSimulation(
         petRef.current,
         furnitureRef.current,
         gardenPlotsRef.current,
@@ -4291,6 +4331,17 @@ export default function App() {
             completeWish('garden_care');
           },
           onFinishWork: (rewardCoins, gigTitle, xpReward) => {
+            setPetCityLocation('home');
+            petCityLocationRef.current = 'home';
+            setCityMapPetPos({ x: CITY_HOUSES[0].doorX, y: CITY_HOUSES[0].doorY });
+            const wp = petRef.current;
+            const spawn = getGateExitSpawn();
+            wp.x = spawn.x;
+            wp.y = spawn.y;
+            wp.path = buildReturnFromGatePath(houseTierRef.current, furnitureRef.current);
+            wp.state = 'WALKING_TO_OBJECT';
+            returningHomeFromGateRef.current = true;
+            gateSwingUntilRef.current = Date.now() + 1600;
             setCoins((c) => {
               const next = c + rewardCoins;
               coinsRef.current = next;
@@ -4391,8 +4442,15 @@ export default function App() {
         messesRef.current.length,
         currentComfort
       );
+      }
       if (prevPetState === 'SLEEPING' && petRef.current.state !== 'SLEEPING') {
         completeWish('sleep_rest');
+      }
+      if (
+        returningHomeFromGateRef.current &&
+        petRef.current.state !== 'WALKING_TO_OBJECT'
+      ) {
+        returningHomeFromGateRef.current = false;
       }
 
       // Open CityMapModal once the pet finishes walking to the city gate
@@ -4405,6 +4463,7 @@ export default function App() {
             gatePet.y - WORK_GATE.approachY
           );
           if (distToGate <= 36) {
+            gateSwingUntilRef.current = nowMs + 1400;
             soundFx.playPlace();
             setCityMapOpen(true);
           }
@@ -4678,6 +4737,21 @@ export default function App() {
             activeSeedToPlant: activeSeedRef.current,
             hoveredPlotId: hoveredPlotIdRef.current,
             hoveredGate: hoveredGateRef.current,
+            petOutInCityLabel:
+              petCityLocationRef.current !== 'home' && !returningHomeFromGateRef.current
+                ? petCityLocationRef.current === 'mercado'
+                  ? 'Na cidade · Mercadinho'
+                  : petCityLocationRef.current === 'loja_moveis'
+                    ? 'Na cidade · Loja Móveis'
+                    : petCityLocationRef.current === 'parque'
+                      ? 'Na cidade · Parque'
+                      : petCityLocationRef.current === 'prefeitura'
+                        ? 'Na cidade · Prefeitura'
+                        : petCityLocationRef.current === 'laboratorio'
+                          ? 'Na cidade · Laboratório'
+                          : 'Na cidade · Bairro'
+                : null,
+            gateSwingOpen: nowMs < gateSwingUntilRef.current,
             hoveredPond: hoveredPondRef.current,
             lakeCooldownMs: Math.max(0, lakeCooldownEndRef.current - Date.now()),
             pondSplashUntil: pondSplashUntilRef.current,
@@ -5007,7 +5081,12 @@ export default function App() {
 
   const isPointOnPet = useCallback((worldPos: Vec2): boolean => {
     const pet = petRef.current;
-    if (pet.state === 'WORKING') return false;
+    if (
+      pet.state === 'WORKING' ||
+      (petCityLocationRef.current !== 'home' && !returningHomeFromGateRef.current)
+    ) {
+      return false;
+    }
     return Math.hypot(worldPos.x - pet.x, worldPos.y - pet.y) <= 36;
   }, []);
 
@@ -5926,10 +6005,12 @@ export default function App() {
     const initialSpot = findFirstValidGridSpot(
       type,
       furnitureRef.current,
-      {
-        x: petRef.current.x,
-        y: petRef.current.y,
-      },
+      petCityLocationRef.current === 'home'
+        ? {
+            x: petRef.current.x,
+            y: petRef.current.y,
+          }
+        : undefined,
       houseTierRef.current
     );
     placingPaidPriceRef.current = info.price;
@@ -5938,6 +6019,7 @@ export default function App() {
     setPlacingType(type);
     setSelectedFurnitureId(null);
     setShopOpen(false);
+    setActiveScene('home');
     soundFx.playCoin();
   };
 
@@ -6299,7 +6381,8 @@ export default function App() {
         pet.state === 'WORKING' ||
         pet.state === 'SLEEPING' ||
         pet.state === 'USING_TOILET' ||
-        pet.state === 'BATHING'
+        pet.state === 'BATHING' ||
+        petCityLocationRef.current !== 'home'
       ) {
         return;
       }
@@ -7264,6 +7347,10 @@ export default function App() {
       bathroomUrgency: pet.bathroomUrgency ?? 0,
     }));
     setShopOpen(false);
+    if (petCityLocationRef.current !== 'home') {
+      triggerHudBubble('Que petisco delicioso! Obrigado!', 'speech');
+      setCityMapOpen(true);
+    }
   };
 
   const handleBuySeed = (seed: SeedType) => {
@@ -7362,14 +7449,63 @@ export default function App() {
     [addFloatingNotice, awardSkillXp, completeWish, showKitNoticeBanner, spawnParticleBurst]
   );
 
+  const handleReturnHomeFromCity = useCallback(() => {
+    setCityMapOpen(false);
+    setShopOpen(false);
+    setWorkGateOpen(false);
+    setActiveScene('home');
+    setPetCityLocation('home');
+    petCityLocationRef.current = 'home';
+    setCityMapPetPos({ x: CITY_HOUSES[0].doorX, y: CITY_HOUSES[0].doorY });
+    pendingGateCityMapRef.current = false;
+
+    const pet = petRef.current;
+    if (pet.state === 'WORKING') {
+      return;
+    }
+
+    const spawn = getGateExitSpawn();
+    const returnPath = buildReturnFromGatePath(houseTierRef.current, furnitureRef.current);
+    pet.x = spawn.x;
+    pet.y = spawn.y;
+    pet.vx = -65;
+    pet.vy = 0;
+    pet.lookX = -1;
+    pet.lookY = 0;
+    pet.targetFurnitureId = null;
+    pet.targetPlotId = null;
+    pet.activeComputerActivity = null;
+    pet.sleepMode = undefined;
+    pet.sleepEndTime = undefined;
+    pet.sleepTargetEnergy = undefined;
+    pet.interactionPauseTimer = 0;
+    pet.path = returnPath;
+    pet.state = 'WALKING_TO_OBJECT';
+    pet.stateTimer = 0;
+    pet.bubbleText = 'Que bom voltar pra casa!';
+    pet.bubbleKind = 'speech';
+    pet.bubbleTimer = 3.8;
+    lastSpokenBubbleRef.current = pet.bubbleText;
+
+    returningHomeFromGateRef.current = true;
+    gateSwingUntilRef.current = Date.now() + 1600;
+    cameraRef.current.x = WORK_GATE.approachX;
+    cameraRef.current.y = WORK_GATE.approachY;
+    cameraRef.current.follow = true;
+    setCameraFollowsPet(true);
+    soundFx.playPlace();
+    persistPetSnapshot(pet);
+  }, [persistPetSnapshot]);
+
   const handleWalkToCityGate = useCallback(() => {
     setSelectedFurnitureId(null);
     setPetRadialMenu((prev) => (prev.open ? { ...prev, open: false } : prev));
     const pet = petRef.current;
-    if (pet.state === 'WORKING') {
+    if (pet.state === 'WORKING' || petCityLocationRef.current !== 'home') {
       setCityMapOpen(true);
       return;
     }
+    returningHomeFromGateRef.current = false;
     pet.sleepMode = undefined;
     pet.sleepEndTime = undefined;
     pet.sleepTargetEnergy = undefined;
@@ -7382,6 +7518,7 @@ export default function App() {
     const distToGate = Math.hypot(pet.x - WORK_GATE.approachX, pet.y - WORK_GATE.approachY);
     if (distToGate <= 24) {
       pendingGateCityMapRef.current = false;
+      gateSwingUntilRef.current = Date.now() + 1400;
       soundFx.playPlace();
       setCityMapOpen(true);
       return;
@@ -7468,6 +7605,10 @@ export default function App() {
       '#D97706'
     );
     setShopOpen(false);
+    if (petCityLocationRef.current !== 'home') {
+      triggerHudBubble(`+2 ⚡ Bateria Social (${nextBattery.energy}/${SOCIAL_BATTERY_MAX})`, 'speech');
+      setCityMapOpen(true);
+    }
   };
 
   const handleSelectWorkGig = (gig: WorkGig) => {
@@ -7485,6 +7626,15 @@ export default function App() {
       soundFx.playStartle();
       addFloatingNotice(pet.x, pet.y - 34, 'Recusou trabalhar (Emburrado!)', '#DC2626');
       return;
+    }
+    if (petCityLocationRef.current !== 'home') {
+      pet.state = 'WORKING';
+      pet.path = [];
+      pet.x = WORK_GATE.x;
+      pet.y = WORK_GATE.y;
+      setPetCityLocation('home');
+      petCityLocationRef.current = 'home';
+      setCityMapPetPos({ x: CITY_HOUSES[0].doorX, y: CITY_HOUSES[0].doorY });
     }
     soundFx.playPlace();
     setHudStats((prev) => ({
@@ -7696,6 +7846,9 @@ export default function App() {
     }));
     persistPetSnapshot(pet);
     setQuickGigOpen(false);
+    if (petCityLocationRef.current !== 'home') {
+      setCityMapOpen(true);
+    }
   };
 
   const handleAbandonWorkEarly = () => {
@@ -7713,10 +7866,13 @@ export default function App() {
     });
     const gigLabel = pet.activeWorkLabel || 'Turno';
 
-    pet.state = 'WANDERING';
-    pet.x = WORK_GATE.approachX;
-    pet.y = WORK_GATE.approachY;
-    pet.path = [];
+    const spawn = getGateExitSpawn();
+    pet.x = spawn.x;
+    pet.y = spawn.y;
+    pet.path = buildReturnFromGatePath(houseTierRef.current, furnitureRef.current);
+    pet.state = 'WALKING_TO_OBJECT';
+    returningHomeFromGateRef.current = true;
+    gateSwingUntilRef.current = Date.now() + 1600;
     pet.targetFurnitureId = null;
     pet.activeWorkReward = 0;
     pet.activeWorkLabel = null;
@@ -7725,7 +7881,7 @@ export default function App() {
     pet.workDurationMs = undefined;
     pet.workEndTime = undefined;
     pet.workCooldown = 15;
-    pet.stateTimer = 2.0;
+    pet.stateTimer = 0;
     pet.isLookingAtScreen = true;
     pet.secondsWithoutAttention = 0;
 
@@ -9177,6 +9333,16 @@ export default function App() {
   };
 
   const handleCenterOnPet = () => {
+    if (
+      petRef.current.state === 'WORKING' ||
+      (petCityLocationRef.current !== 'home' && !returningHomeFromGateRef.current)
+    ) {
+      cameraRef.current.x = WORK_GATE.approachX;
+      cameraRef.current.y = WORK_GATE.approachY;
+      cameraRef.current.follow = false;
+      setCameraFollowsPet(false);
+      return;
+    }
     cameraRef.current.follow = true;
     setCameraFollowsPet(true);
   };
@@ -9711,6 +9877,11 @@ export default function App() {
     ringingPhoneCallRef.current = null;
     setPhoneCallModalOpen(false);
     setCityMapOpen(false);
+    setActiveScene('home');
+    setPetCityLocation('home');
+    petCityLocationRef.current = 'home';
+    setCityMapPetPos({ x: CITY_HOUSES[0].doorX, y: CITY_HOUSES[0].doorY });
+    returningHomeFromGateRef.current = false;
     setSeedPickerPlotId(null);
     pendingGateCityMapRef.current = false;
     recentCompletedWishKindsRef.current = [];
@@ -9952,6 +10123,51 @@ export default function App() {
         />
       )}
 
+      {activeScene === 'home' &&
+        petCityLocation !== 'home' &&
+        !cityMapOpen &&
+        !shopOpen &&
+        !workGateOpen &&
+        !quickGigOpen &&
+        hudStats.state !== 'WORKING' && (
+          <div
+            role="status"
+            className="fixed top-16 left-1/2 -translate-x-1/2 z-[22] w-[92vw] max-w-md bg-[#FAF7F2]/96 backdrop-blur-md border-2 border-sky-400 text-[#2B2520] rounded-2xl px-3.5 py-2 shadow-xl flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <span className="font-semibold text-sky-950 truncate">
+              🏙️ <strong>{hudStats.name}</strong> está na cidade (
+              {petCityLocation === 'mercado'
+                ? 'Mercadinho'
+                : petCityLocation === 'loja_moveis'
+                  ? 'Loja de Móveis'
+                  : petCityLocation === 'parque'
+                    ? 'Parque'
+                    : petCityLocation === 'prefeitura'
+                      ? 'Prefeitura'
+                      : petCityLocation === 'laboratorio'
+                        ? 'Laboratório'
+                        : 'Vizinhança'}
+              )
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setCityMapOpen(true)}
+                className="px-2.5 py-1.5 rounded-xl bg-sky-700 text-white text-[11px] font-bold hover:bg-sky-800 cursor-pointer"
+              >
+                🗺️ Voltar para a Cidade
+              </button>
+              <button
+                type="button"
+                onClick={handleReturnHomeFromCity}
+                className="px-2.5 py-1.5 rounded-xl bg-[#2B2520] text-[#FAF7F2] text-[11px] font-bold hover:bg-[#3D352E] cursor-pointer"
+              >
+                🏠 Chamar p/ Casa
+              </button>
+            </div>
+          </div>
+        )}
+
       {ringingPhoneCall && !phoneCallModalOpen && activeScene === 'home' && (
         <div
           role="status"
@@ -10135,7 +10351,7 @@ export default function App() {
           energy={hudStats.energy}
           hasFishingKit={hasFishingKit}
           isWorking={hudStats.state === 'WORKING'}
-          onBackHome={() => setActiveScene('home')}
+          onBackHome={handleReturnHomeFromCity}
           onOpenCityMap={() => setCityMapOpen(true)}
           onBenchRest={handleParkBenchRest}
           onContemplateLake={handleParkContemplateLake}
@@ -10404,7 +10620,13 @@ export default function App() {
         isOpen={shopOpen}
         storeVenue={shopVenue}
         initialTab={shopInitialTab}
-        onClose={() => setShopOpen(false)}
+        inCity={petCityLocation !== 'home'}
+        onClose={() => {
+          setShopOpen(false);
+          if (petCityLocationRef.current !== 'home') {
+            setCityMapOpen(true);
+          }
+        }}
         coins={coins}
         careerLevel={hudStats.careerLevel}
         houseTier={houseTier}
@@ -10548,7 +10770,13 @@ export default function App() {
 
       <WorkGateModal
         isOpen={workGateOpen}
-        onClose={() => setWorkGateOpen(false)}
+        inCity={petCityLocation !== 'home'}
+        onClose={() => {
+          setWorkGateOpen(false);
+          if (petCityLocationRef.current !== 'home') {
+            setCityMapOpen(true);
+          }
+        }}
         workContext={workContext}
         onChangeWorkContext={setWorkContext}
         petName={hudStats.name}
@@ -10584,10 +10812,22 @@ export default function App() {
         isWorking={hudStats.state === 'WORKING'}
         hasGardeningKit={hasGardeningKit}
         hasFishingKit={hasFishingKit}
-        onGoHome={() => {
-          setCityMapOpen(false);
-          setActiveScene('home');
+        initialPetPos={cityMapPetPos}
+        onPetMapPosChange={(pos, placeId) => {
+          setCityMapPetPos(pos);
+          setPetCityLocation(placeId);
+          petCityLocationRef.current = placeId;
+          if (placeId !== 'home' && petRef.current.state !== 'WORKING') {
+            const gateSpawn = getGateExitSpawn();
+            petRef.current.x = gateSpawn.x;
+            petRef.current.y = gateSpawn.y;
+            petRef.current.path = [];
+            petRef.current.vx = 0;
+            petRef.current.vy = 0;
+            gateSwingUntilRef.current = Date.now() + 1400;
+          }
         }}
+        onGoHome={handleReturnHomeFromCity}
         onEnterPark={() => {
           setCityMapOpen(false);
           setSelectedFurnitureId(null);
@@ -10596,12 +10836,14 @@ export default function App() {
         }}
         onOpenShop={(venue, tab) => {
           setCityMapOpen(false);
+          setActiveScene('home');
           setShopVenue(venue);
           setShopInitialTab(tab);
           setShopOpen(true);
         }}
         onOpenWorkContext={(ctx) => {
           setCityMapOpen(false);
+          setActiveScene('home');
           setWorkContext(ctx);
           setWorkGateOpen(true);
         }}
@@ -10695,7 +10937,12 @@ export default function App() {
         appearance={petRef.current.appearance}
         careerLevel={hudStats.careerLevel as 1 | 2 | 3 | 4 | 5}
         hourlyRemainingCoins={quickGigHourlyCap.remainingCoins}
-        onClose={() => setQuickGigOpen(false)}
+        onClose={() => {
+          setQuickGigOpen(false);
+          if (petCityLocationRef.current !== 'home') {
+            setCityMapOpen(true);
+          }
+        }}
         onComplete={handleQuickGigComplete}
       />
 

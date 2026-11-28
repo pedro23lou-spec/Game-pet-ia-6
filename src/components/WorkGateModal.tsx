@@ -24,6 +24,7 @@ import { WORK_CONTEXT_META, type CityWorkContext } from '../world/cityData';
 interface WorkGateModalProps {
   isOpen: boolean;
   onClose: () => void;
+  inCity?: boolean;
   workContext?: CityWorkContext;
   onChangeWorkContext?: (context: CityWorkContext) => void;
   petName: string;
@@ -100,6 +101,7 @@ type WorkTab = 'all' | 'shifts' | 'quick';
 export const WorkGateModal: React.FC<WorkGateModalProps> = ({
   isOpen,
   onClose,
+  inCity = false,
   workContext = 'all',
   onChangeWorkContext,
   petName,
@@ -204,14 +206,25 @@ export const WorkGateModal: React.FC<WorkGateModalProps> = ({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Fechar"
-            className="p-2 rounded-xl text-[#6C6054] hover:text-[#2B2520] hover:bg-[#E5DDD0]/60 cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {inCity && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#2B2520] text-[#FAF7F2] text-xs font-bold hover:bg-[#3D352E] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                🏙️ Voltar à Cidade
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Fechar"
+              className="p-2 rounded-xl text-[#6C6054] hover:text-[#2B2520] hover:bg-[#E5DDD0]/60 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Modality Filter Bar */}

@@ -2362,3 +2362,52 @@ export function getSpawnableMessSpot(
   }
   return null;
 }
+
+export function getGateExitSpawn(): Vec2 {
+  return { x: WORK_GATE.x, y: WORK_GATE.y };
+}
+
+export function getHouseReturnDestination(
+  houseTier: HouseTier = 0,
+  furniture: PlacedFurniture[] = []
+): Vec2 {
+  const candidates: Vec2[] = [
+    { x: 640, y: 594 },
+    { x: 560, y: 594 },
+    { x: 700, y: 594 },
+    { x: 540, y: 630 },
+    { x: 680, y: 540 },
+    { x: 520, y: 540 },
+  ];
+
+  const isSpotSafe = (pt: Vec2): boolean => {
+    if (isPointBlocked(pt.x, pt.y, 20, houseTier)) return false;
+    return !furniture.some(
+      (f) =>
+        !isRugFurniture(f.type) &&
+        Math.hypot(pt.x - f.x, pt.y - f.y) < FURNITURE_CATALOG[f.type].radius + 20
+    );
+  };
+
+  for (const pt of candidates) {
+    if (isSpotSafe(pt)) return pt;
+  }
+
+  for (let i = 0; i < 30; i++) {
+    const pt = getRandomIndoorWalkablePoint(houseTier);
+    if (isSpotSafe(pt)) return pt;
+  }
+
+  return getRandomIndoorWalkablePoint(houseTier);
+}
+
+export function buildReturnFromGatePath(
+  houseTier: HouseTier = 0,
+  furniture: PlacedFurniture[] = []
+): Vec2[] {
+  const approach: Vec2 = { x: WORK_GATE.approachX, y: WORK_GATE.approachY };
+  const indoorGoal = getHouseReturnDestination(houseTier, furniture);
+  const indoorPath = findPath(approach, indoorGoal, houseTier);
+  return [approach, ...indoorPath];
+}
+
