@@ -29,7 +29,7 @@ import { TvChannelModal } from './components/TvChannelModal';
 import { WishesPanel } from './components/WishesPanel';
 import { computeEarlyAbandonPayout, WorkGateModal } from './components/WorkGateModal';
 import type { CityWorkContext } from './world/cityData';
-import type { PetMoodEmotion } from './world/canvasRenderer';
+import type { PetMoodEmotion, ScreenApproachRenderState } from './world/canvasRenderer';
 import {
   applyHiddenFurnitureDamage,
   applyRealTimeHappinessDecay,
@@ -229,6 +229,7 @@ import {
 } from './world/mapData';
 import {
   buildContextualConversationLine,
+  buildScreenApproachEventLine,
   describePetMood,
   pushPetMemory,
   sendPetToBath,
@@ -238,6 +239,9 @@ import {
   sendPetToWork,
   startPetAffectionWalk,
   stepPetSimulation,
+  type PetApproachMode,
+  type PetApproachReason,
+  type PetApproachTone,
 } from './world/petBrain';
 import {
   SOUND_VOLUME_STORAGE_KEY,
@@ -301,6 +305,20 @@ const MINIGAME_COOLDOWN_MS = 30 * 60 * 1000;
 const ESPRESSO_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const SINK_COMPLAINT_COOLDOWN_MS = 10 * 60 * 1000;
 const PRAISE_GRUMPY_COOLDOWN_MS = 2 * 60 * 1000;
+const TOK_TOK_IDLE_MS = 5 * 60 * 1000;
+const TOK_TOK_COOLDOWN_MS = 5 * 60 * 1000;
+const AFFECTION_REMINDER_IDLE_MS = 3.5 * 60 * 1000;
+const NO_KNOCK_APPROACH_COOLDOWN_MS = 3 * 60 * 1000;
+
+interface ActiveScreenApproach {
+  id: number;
+  mode: PetApproachMode;
+  reason: PetApproachReason;
+  text: string;
+  tone: PetApproachTone;
+  startedAtMs: number;
+  knockTimestampsMs: number[];
+}
 
 function loadStoredTimestamp(key: string, legacyKey?: string, legacyDurationMs = 0): number {
   try {
@@ -1445,9 +1463,19 @@ export default function App() {
   });
 
   const lastDirectPetContactAtRef = useRef(Date.now());
+  const lastAffectionOrPraiseAtRef = useRef(Date.now());
   const lastPhoneEventAtRef = useRef(Date.now());
   const lastTokTokAtRef = useRef(0);
+  const lastNoKnockApproachAtRef = useRef(0);
   const tokTokActiveRef = useRef(false);
+  const lastApproachLineIdRef = useRef<string | null>(null);
+  const lastApproachToneRef = useRef<PetApproachTone | null>(null);
+  const unansweredPhoneCallerRef = useRef<string | null>(null);
+  const screenApproachTimersRef = useRef<{
+    knock?: number;
+    voice?: number;
+    autoClose?: number;
+  }>({});
   const lastApplianceBreakAtRef = useRef(0);
   const activeTvChannelRef = useRef<TvChannelId | null>(null);
   const tvChannelTimerRef = useRef<number | null>(null);
@@ -1758,6 +1786,9 @@ export default function App() {
     kind: 'speech' | 'thought';
     visible: boolean;
   } | null>(null);
+  const [screenApproach, setScreenApproach] = useState<ActiveScreenApproach | null>(null);
+  const screenApproachRef = useRef<ActiveScreenApproach | null>(null);
+  screenApproachRef.current = screenApproach;
 
   const [chatOpen, setChatOpen] = useState(false);
   const [chatSending, setChatSending] = useState(false);
@@ -1837,6 +1868,23 @@ export default function App() {
     []
   );
 
+  const dismissScreenApproach = useCallback(() => {
+    if (screenApproachTimersRef.current.knock !== undefined) {
+      window.clearTimeout(screenApproachTimersRef.current.knock);
+      screenApproachTimersRef.current.knock = undefined;
+    }
+    if (screenApproachTimersRef.current.voice !== undefined) {
+      window.clearTimeout(screenApproachTimersRef.current.voice);
+      screenApproachTimersRef.current.voice = undefined;
+    }
+    if (screenApproachTimersRef.current.autoClose !== undefined) {
+      window.clearTimeout(screenApproachTimersRef.current.autoClose);
+      screenApproachTimersRef.current.autoClose = undefined;
+    }
+    tokTokActiveRef.current = false;
+    setScreenApproach(null);
+  }, []);
+
   useEffect(() => {
     return () => {
       if (hudBubbleTimersRef.current.fade !== undefined) {
@@ -1844,6 +1892,15 @@ export default function App() {
       }
       if (hudBubbleTimersRef.current.clear !== undefined) {
         window.clearTimeout(hudBubbleTimersRef.current.clear);
+      }
+      if (screenApproachTimersRef.current.knock !== undefined) {
+        window.clearTimeout(screenApproachTimersRef.current.knock);
+      }
+      if (screenApproachTimersRef.current.voice !== undefined) {
+        window.clearTimeout(screenApproachTimersRef.current.voice);
+      }
+      if (screenApproachTimersRef.current.autoClose !== undefined) {
+        window.clearTimeout(screenApproachTimersRef.current.autoClose);
       }
     };
   }, []);
@@ -4570,6 +4627,35 @@ export default function App() {
               houseTierRef.current
             );
 
+          const activeApproach = screenApproachRef.current;
+          const approachRender: ScreenApproachRenderState | null = activeApproach
+            ? {
+                mode: activeApproach.mode,
+                startedAtMs: activeApproach.startedAtMs,
+                nowMs,
+                knockTimestampsMs: activeApproach.knockTimestampsMs,
+                petAppearance: petRef.current.appearance,
+                moodEmotion:
+                  (petRef.current.embarrassedTimer ?? 0) > 0
+                    ? 'envergonhado'
+                    : activeApproach.tone === 'grumpy' ||
+                        petRef.current.grumpyTimer > 0 ||
+                        petRef.current.affinity < 20
+                      ? 'bravo'
+                      : activeApproach.tone === 'serious' && petRef.current.affinity < 45
+                        ? 'emburrado'
+                        : (petRef.current.happyEyesTimer ?? 0) > 0 ||
+                            petRef.current.affinity >= 75
+                          ? 'feliz'
+                          : 'neutro',
+                isGrumpy:
+                  activeApproach.tone === 'grumpy' ||
+                  petRef.current.grumpyTimer > 0 ||
+                  petRef.current.affinity < 26,
+                isHappyEyes: (petRef.current.happyEyesTimer ?? 0) > 0,
+              }
+            : null;
+
           renderWorldCanvas({
             ctx,
             viewportWidth: rect.width,
@@ -4605,6 +4691,7 @@ export default function App() {
             dirtyDishes: dirtyDishesRef.current,
             utilitiesCut: houseBillStateRef.current.powerWaterCut,
             artworks: artworksRef.current,
+            screenApproach: approachRender,
             notices: noticesRef.current,
             hearts: heartsRef.current,
           });
@@ -4714,6 +4801,7 @@ export default function App() {
       }
 
       lastPetPatAtRef.current = nowMs;
+      lastAffectionOrPraiseAtRef.current = nowMs;
       const endAt = nowMs + SOCIAL_COOLDOWN_MS;
       petCooldownEndRef.current = endAt;
       setPetCooldownEndTime(endAt);
@@ -4773,6 +4861,7 @@ export default function App() {
       return;
     }
 
+    lastAffectionOrPraiseAtRef.current = nowMs;
     const endAt = nowMs + activePraiseCooldownMs;
     praiseCooldownEndRef.current = endAt;
     setPraiseCooldownEndTime(endAt);
@@ -5402,6 +5491,133 @@ export default function App() {
     [addFloatingNotice, applyAffinityGain, persistPetSnapshot]
   );
 
+  const triggerScreenApproach = useCallback(
+    (
+      mode: PetApproachMode,
+      reason: PetApproachReason,
+      opts?: { callerName?: string }
+    ) => {
+      const pet = petRef.current;
+      if (
+        pet.state === 'WORKING' ||
+        pet.state === 'SLEEPING' ||
+        pet.state === 'USING_TOILET' ||
+        pet.state === 'BATHING'
+      ) {
+        return;
+      }
+
+      if (screenApproachTimersRef.current.knock !== undefined) {
+        window.clearTimeout(screenApproachTimersRef.current.knock);
+        screenApproachTimersRef.current.knock = undefined;
+      }
+      if (screenApproachTimersRef.current.voice !== undefined) {
+        window.clearTimeout(screenApproachTimersRef.current.voice);
+        screenApproachTimersRef.current.voice = undefined;
+      }
+      if (screenApproachTimersRef.current.autoClose !== undefined) {
+        window.clearTimeout(screenApproachTimersRef.current.autoClose);
+        screenApproachTimersRef.current.autoClose = undefined;
+      }
+
+      const now = Date.now();
+      const lineRes = buildScreenApproachEventLine(pet, {
+        mode,
+        reason,
+        adultMode: adultModeRef.current,
+        callerName: opts?.callerName,
+        lastLineId: lastApproachLineIdRef.current,
+        lastTone: lastApproachToneRef.current,
+        timeOfDay: timeOfDayRef.current,
+        weather: weatherRef.current,
+      });
+
+      lastApproachLineIdRef.current = lineRes.id;
+      lastApproachToneRef.current = lineRes.tone;
+
+      pet.isLookingAtScreen = true;
+      pet.interactionPauseTimer = Math.max(pet.interactionPauseTimer, 2.8);
+
+      const isTokTok = mode === 'tok_tok_idle';
+      const knockTimestampsMs = isTokTok ? [now + 140, now + 315] : [];
+
+      if (isTokTok) {
+        lastTokTokAtRef.current = now;
+        tokTokActiveRef.current = true;
+        screenApproachTimersRef.current.knock = window.setTimeout(() => {
+          if (tokTokActiveRef.current) {
+            soundFx.playGlassKnock();
+          }
+        }, 140);
+        screenApproachTimersRef.current.voice = window.setTimeout(() => {
+          if (tokTokActiveRef.current) {
+            soundFx.playPetVoice(lineRes.tone === 'grumpy' ? 'grumpy' : 'happy', 2);
+          }
+        }, 460);
+      } else {
+        lastNoKnockApproachAtRef.current = now;
+        tokTokActiveRef.current = false;
+        soundFx.playPetVoice(lineRes.tone === 'grumpy' ? 'grumpy' : 'happy', 2);
+      }
+
+      setScreenApproach({
+        id: now,
+        mode,
+        reason,
+        text: lineRes.text,
+        tone: lineRes.tone,
+        startedAtMs: now,
+        knockTimestampsMs,
+      });
+
+      const autoDurationMs = isTokTok ? 12_000 : 10_000;
+      screenApproachTimersRef.current.autoClose = window.setTimeout(() => {
+        dismissScreenApproach();
+      }, autoDurationMs);
+    },
+    [dismissScreenApproach]
+  );
+
+  const handleScreenApproachPet = useCallback(() => {
+    const pet = petRef.current;
+    const now = Date.now();
+    lastDirectPetContactAtRef.current = now;
+    lastAffectionOrPraiseAtRef.current = now;
+    pet.secondsWithoutAttention = 0;
+
+    if (pet.state !== 'WORKING') {
+      const affGain = applyAffinityGain(pet, 2, true);
+      pet.mentalEnergy = Math.min(100, pet.mentalEnergy + 5);
+      applyTraitGain(pet, 'carinhoso', 1);
+      incrementPersonalityCounter(pet, 'affectionAndCare', 1);
+      if (pet.grumpyTimer > 0) {
+        pet.grumpyTimer = Math.max(0, pet.grumpyTimer - 8);
+      }
+      pet.happyEyesTimer = Math.max(pet.happyEyesTimer, 2.0);
+      pet.isLookingAtScreen = true;
+      spawnHeartBurst(pet.x, pet.y - 16, 4);
+      soundFx.playPetPurr();
+      addFloatingNotice(pet.x, pet.y - 34, `+${affGain} Afinidade · +5 Diversão`, '#EC4899');
+      completeWish('pet_affection');
+      setHudStats((prev) => ({
+        ...prev,
+        affinity: pet.affinity,
+        mentalEnergy: pet.mentalEnergy,
+        mood: describePetMood(pet),
+      }));
+      persistPetSnapshot(pet);
+    }
+    dismissScreenApproach();
+  }, [
+    addFloatingNotice,
+    applyAffinityGain,
+    applyTraitGain,
+    completeWish,
+    dismissScreenApproach,
+    persistPetSnapshot,
+    spawnHeartBurst,
+  ]);
+
   const handleIgnorePhoneCall = useCallback(
     (callToDismiss?: ActivePhoneCall | null) => {
       const active = callToDismiss ?? ringingPhoneCallRef.current;
@@ -5416,20 +5632,25 @@ export default function App() {
 
       const pet = petRef.current;
       if (pet.state !== 'WORKING' && pet.state !== 'SLEEPING') {
-        const line = adultModeRef.current
-          ? 'Não vai atender, não, vagabundo?'
-          : 'Não vai atender, não?';
-        pet.isLookingAtScreen = true;
-        pet.bubbleText = line;
-        pet.bubbleKind = 'speech';
-        pet.bubbleTimer = 4.6;
-        lastSpokenBubbleRef.current = line;
-        lastHudBubbleRef.current = line;
-        triggerHudBubble(line, 'speech');
-        soundFx.playPetVoice('grumpy', 2);
+        const now = Date.now();
+        const isLongIdle =
+          now - lastDirectPetContactAtRef.current >= TOK_TOK_IDLE_MS - 30_000 ||
+          pet.secondsWithoutAttention >= 270;
+        if (isLongIdle) {
+          unansweredPhoneCallerRef.current = active.caller;
+          pet.isLookingAtScreen = true;
+          pet.bubbleText = 'Chamada perdida...';
+          pet.bubbleKind = 'thought';
+          pet.bubbleTimer = 3.2;
+          triggerHudBubble(pet.bubbleText, 'thought');
+        } else {
+          triggerScreenApproach('approach_no_knock', 'ignored_phone', {
+            callerName: active.caller,
+          });
+        }
       }
     },
-    [triggerHudBubble]
+    [triggerHudBubble, triggerScreenApproach]
   );
 
   const handleAnswerPhoneCall = useCallback(() => {
@@ -5963,6 +6184,187 @@ export default function App() {
     phoneCallModalOpen,
     repairModal.open,
     shopOpen,
+    tvChannelModalId,
+    workGateOpen,
+  ]);
+
+  // Dismiss screen approach cleanly if player enters build/edit mode, switches to park, or opens a modal
+  useEffect(() => {
+    const blockedByUi =
+      activeScene !== 'home' ||
+      creatorState.open ||
+      Boolean(placingType || movingFurnitureId || activeSeedToPlant) ||
+      shopOpen ||
+      profileOpen ||
+      chatOpen ||
+      mailboxOpen ||
+      workGateOpen ||
+      cityMapOpen ||
+      galleryOpen ||
+      repairModal.open ||
+      Boolean(cleaningMessId || tvChannelModalId || fridgeModalId || cookingStoveId) ||
+      phoneCallModalOpen ||
+      lakeActionOpen ||
+      fishingOpen ||
+      basketballOpen ||
+      flappyOpen ||
+      simonOpen ||
+      penaltyOpen ||
+      quickGigOpen ||
+      easelModalOpen ||
+      collabOpen ||
+      diaryModal.open;
+
+    if (blockedByUi && screenApproachRef.current) {
+      dismissScreenApproach();
+    }
+  }, [
+    activeScene,
+    activeSeedToPlant,
+    basketballOpen,
+    chatOpen,
+    cityMapOpen,
+    cleaningMessId,
+    collabOpen,
+    cookingStoveId,
+    creatorState.open,
+    diaryModal.open,
+    dismissScreenApproach,
+    easelModalOpen,
+    fishingOpen,
+    flappyOpen,
+    fridgeModalId,
+    galleryOpen,
+    lakeActionOpen,
+    mailboxOpen,
+    movingFurnitureId,
+    penaltyOpen,
+    phoneCallModalOpen,
+    placingType,
+    profileOpen,
+    quickGigOpen,
+    repairModal.open,
+    shopOpen,
+    simonOpen,
+    tvChannelModalId,
+    workGateOpen,
+  ]);
+
+  // Exclusive ~5-min idle Tok-Tok glass knock & non-knock affection-lack screen approach scheduler
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      if (activeScene !== 'home' || creatorState.open || timeScaleRef.current === 0) return;
+      if (screenApproachRef.current) return;
+      if (ringingPhoneCallRef.current || phoneCallModalOpen) return;
+      if (
+        placingTypeRef.current ||
+        movingFurnitureIdRef.current ||
+        activeSeedRef.current ||
+        petRadialMenuRef.current.open
+      ) {
+        return;
+      }
+      if (
+        shopOpen ||
+        profileOpen ||
+        chatOpen ||
+        mailboxOpen ||
+        workGateOpen ||
+        cityMapOpen ||
+        galleryOpen ||
+        repairModal.open ||
+        cleaningMessId ||
+        tvChannelModalId ||
+        fridgeModalId ||
+        cookingStoveId ||
+        lakeActionOpen ||
+        fishingOpen ||
+        basketballOpen ||
+        flappyOpen ||
+        simonOpen ||
+        penaltyOpen ||
+        quickGigOpen ||
+        easelModalOpen ||
+        collabOpen ||
+        diaryModal.open ||
+        seedPickerPlotId ||
+        debugModalOpen
+      ) {
+        return;
+      }
+
+      const pet = petRef.current;
+      if (
+        pet.state === 'WORKING' ||
+        pet.state === 'SLEEPING' ||
+        pet.state === 'USING_TOILET' ||
+        pet.state === 'BATHING'
+      ) {
+        return;
+      }
+
+      const idleMs = now - lastDirectPetContactAtRef.current;
+      const tokCooldownOk = now - lastTokTokAtRef.current >= TOK_TOK_COOLDOWN_MS;
+
+      // 1. Exclusive Tok-Tok glass knock: ONLY after ~5 minutes without direct action with the pet
+      if (idleMs >= TOK_TOK_IDLE_MS && tokCooldownOk) {
+        const missedCaller = unansweredPhoneCallerRef.current;
+        unansweredPhoneCallerRef.current = null;
+        if (missedCaller) {
+          triggerScreenApproach('tok_tok_idle', 'idle_unanswered_phone', {
+            callerName: missedCaller,
+          });
+        } else {
+          triggerScreenApproach('tok_tok_idle', 'idle_tok_tok');
+        }
+        return;
+      }
+
+      // 2. Non-knock larger-bubble approach: long time without petting or praise (outside 5-min idle Tok-Tok)
+      const noAffectionMs = now - lastAffectionOrPraiseAtRef.current;
+      const noKnockCooldownOk =
+        now - lastNoKnockApproachAtRef.current >= NO_KNOCK_APPROACH_COOLDOWN_MS;
+      const needsAffectionReminder =
+        noAffectionMs >= AFFECTION_REMINDER_IDLE_MS ||
+        (pet.mentalEnergy < 38 && noAffectionMs >= 120_000);
+
+      if (
+        needsAffectionReminder &&
+        noKnockCooldownOk &&
+        idleMs < TOK_TOK_IDLE_MS - 45_000
+      ) {
+        triggerScreenApproach('approach_no_knock', 'lack_of_affection');
+      }
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [
+    activeScene,
+    basketballOpen,
+    chatOpen,
+    cityMapOpen,
+    cleaningMessId,
+    collabOpen,
+    cookingStoveId,
+    creatorState.open,
+    debugModalOpen,
+    diaryModal.open,
+    easelModalOpen,
+    fishingOpen,
+    flappyOpen,
+    fridgeModalId,
+    galleryOpen,
+    lakeActionOpen,
+    mailboxOpen,
+    penaltyOpen,
+    phoneCallModalOpen,
+    profileOpen,
+    quickGigOpen,
+    repairModal.open,
+    seedPickerPlotId,
+    shopOpen,
+    simonOpen,
+    triggerScreenApproach,
     tvChannelModalId,
     workGateOpen,
   ]);
@@ -8074,7 +8476,12 @@ export default function App() {
     ringingPhoneCallRef.current = null;
     setPhoneCallModalOpen(false);
     lastDirectPetContactAtRef.current = Date.now();
+    lastAffectionOrPraiseAtRef.current = Date.now();
     lastPhoneEventAtRef.current = Date.now();
+    lastTokTokAtRef.current = 0;
+    lastNoKnockApproachAtRef.current = 0;
+    unansweredPhoneCallerRef.current = null;
+    dismissScreenApproach();
     lastApplianceBreakAtRef.current = 0;
     setGardenPlots(starterGarden);
     setCoins(100);
@@ -9794,6 +10201,70 @@ export default function App() {
         hideFloatingLauncher
       />
 
+      {activeScene === 'home' && screenApproach && (
+        <div
+          role="dialog"
+          aria-live="polite"
+          aria-label={`Fala de ${hudStats.name}`}
+          className="pointer-events-none fixed inset-x-0 bottom-[252px] sm:bottom-[234px] z-[19] flex justify-center px-3"
+        >
+          <div
+            className={`relative max-w-[min(430px,92vw)] rounded-3xl px-4 py-3 sm:px-5 sm:py-3.5 border-2 shadow-[0_16px_36px_rgba(27,22,18,0.28)] transition-all duration-200 ${
+              screenApproach.tone === 'grumpy'
+                ? 'bg-[#FFF7F5] border-rose-300'
+                : screenApproach.tone === 'serious'
+                  ? 'bg-[#F8FAFC] border-slate-300'
+                  : 'bg-[#FFFDF9] border-[#D6C3A5]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#6C6054]">
+                {screenApproach.mode === 'tok_tok_idle'
+                  ? `🪟 ${hudStats.name} bateu na tela`
+                  : `💬 ${hudStats.name} se aproximou`}
+              </span>
+              <button
+                type="button"
+                onClick={dismissScreenApproach}
+                aria-label="Fechar fala do pet"
+                className="pointer-events-auto w-6 h-6 rounded-full flex items-center justify-center text-[#6C6054] hover:text-[#2B2520] hover:bg-black/5 transition-colors cursor-pointer text-xs font-bold"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="text-sm sm:text-[15px] font-semibold text-[#2B2520] leading-snug break-words">
+              {screenApproach.text}
+            </p>
+            <div className="mt-2.5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={dismissScreenApproach}
+                className="pointer-events-auto px-3 py-1.5 rounded-xl bg-white/90 border border-[#DFD5C5] text-xs font-semibold text-[#5A4F45] hover:bg-[#F3ECE1] transition-colors cursor-pointer"
+              >
+                Agora não
+              </button>
+              <button
+                type="button"
+                onClick={handleScreenApproachPet}
+                className="pointer-events-auto px-3.5 py-1.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer"
+              >
+                💗 Fazer carinho (+Afinidade)
+              </button>
+            </div>
+            <span
+              aria-hidden="true"
+              className={`absolute -bottom-[8px] left-1/2 -translate-x-1/2 w-4 h-4 rotate-45 border-r-2 border-b-2 ${
+                screenApproach.tone === 'grumpy'
+                  ? 'bg-[#FFF7F5] border-rose-300'
+                  : screenApproach.tone === 'serious'
+                    ? 'bg-[#F8FAFC] border-slate-300'
+                    : 'bg-[#FFFDF9] border-[#D6C3A5]'
+              }`}
+            />
+          </div>
+        </div>
+      )}
+
       <InventoryBar
         coins={coins}
         petName={hudStats.name}
@@ -9888,7 +10359,7 @@ export default function App() {
         onOpenProfile={() => setProfileOpen(true)}
         cameraFollowsPet={cameraFollowsPet}
         onCenterOnPet={handleCenterOnPet}
-        hudBubble={hudBubble}
+        hudBubble={screenApproach ? null : hudBubble}
       />
 
       <PetProfileModal

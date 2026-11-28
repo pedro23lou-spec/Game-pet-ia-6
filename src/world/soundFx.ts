@@ -631,6 +631,67 @@ class CozySoundEngine {
     this.playTone(390, 0.06, 'sine', 0.05, 0, 520);
     this.playTone(620, 0.08, 'triangle', 0.045, 0.06);
   }
+
+  /** Crisp inside-to-outside double glass tap ("tok-tok") for 5-minute idle screen knock */
+  public playGlassKnock(): void {
+    const ctx = this.getContext();
+    if (!ctx) return;
+
+    const volMult = this.getVolumeMultiplier();
+    if (volMult <= 0) return;
+
+    const now = ctx.currentTime;
+    const taps = [
+      { delay: 0, baseFreq: 860, overtoneFreq: 1740, bodyFreq: 260, peak: 0.14 },
+      { delay: 0.175, baseFreq: 930, overtoneFreq: 1890, bodyFreq: 285, peak: 0.155 },
+    ];
+
+    for (const tap of taps) {
+      const t0 = now + tap.delay;
+
+      // Hollow glass resonance transient
+      const oscGlass = ctx.createOscillator();
+      const gainGlass = ctx.createGain();
+      oscGlass.type = 'sine';
+      oscGlass.frequency.setValueAtTime(tap.baseFreq, t0);
+      oscGlass.frequency.exponentialRampToValueAtTime(tap.baseFreq * 0.48, t0 + 0.055);
+      gainGlass.gain.setValueAtTime(0.0001, t0);
+      gainGlass.gain.linearRampToValueAtTime(tap.peak * volMult, t0 + 0.004);
+      gainGlass.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.065);
+      oscGlass.connect(gainGlass);
+      gainGlass.connect(ctx.destination);
+      oscGlass.start(t0);
+      oscGlass.stop(t0 + 0.075);
+
+      // Crisp upper glass ping
+      const oscPing = ctx.createOscillator();
+      const gainPing = ctx.createGain();
+      oscPing.type = 'triangle';
+      oscPing.frequency.setValueAtTime(tap.overtoneFreq, t0);
+      oscPing.frequency.exponentialRampToValueAtTime(tap.overtoneFreq * 0.56, t0 + 0.032);
+      gainPing.gain.setValueAtTime(0.0001, t0);
+      gainPing.gain.linearRampToValueAtTime(tap.peak * 0.55 * volMult, t0 + 0.002);
+      gainPing.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.038);
+      oscPing.connect(gainPing);
+      gainPing.connect(ctx.destination);
+      oscPing.start(t0);
+      oscPing.stop(t0 + 0.045);
+
+      // Low-mid thud of tapping from behind the screen
+      const oscBody = ctx.createOscillator();
+      const gainBody = ctx.createGain();
+      oscBody.type = 'sine';
+      oscBody.frequency.setValueAtTime(tap.bodyFreq, t0);
+      oscBody.frequency.exponentialRampToValueAtTime(115, t0 + 0.045);
+      gainBody.gain.setValueAtTime(0.0001, t0);
+      gainBody.gain.linearRampToValueAtTime(tap.peak * 0.75 * volMult, t0 + 0.003);
+      gainBody.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.055);
+      oscBody.connect(gainBody);
+      gainBody.connect(ctx.destination);
+      oscBody.start(t0);
+      oscBody.stop(t0 + 0.065);
+    }
+  }
 }
 
 export const soundFx = new CozySoundEngine();

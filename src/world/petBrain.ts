@@ -2112,3 +2112,401 @@ export function buildContextualConversationLine(
   };
 }
 
+export type PetApproachMode = 'tok_tok_idle' | 'approach_no_knock';
+export type PetApproachReason =
+  | 'idle_tok_tok'
+  | 'idle_unanswered_phone'
+  | 'lack_of_affection'
+  | 'ignored_phone';
+export type PetApproachTone = 'funny' | 'serious' | 'grumpy';
+
+export interface PetScreenApproachLineOptions {
+  mode: PetApproachMode;
+  reason: PetApproachReason;
+  adultMode: boolean;
+  callerName?: string;
+  lastLineId?: string | null;
+  lastTone?: PetApproachTone | null;
+  timeOfDay?: TimeOfDay;
+  weather?: WeatherType;
+}
+
+export interface PetScreenApproachLineResult {
+  id: string;
+  text: string;
+  tone: PetApproachTone;
+  usedAdultSpice: boolean;
+}
+
+interface ApproachCandidate {
+  id: string;
+  tone: PetApproachTone;
+  text: string;
+  adult?: boolean;
+}
+
+export function buildScreenApproachEventLine(
+  pet: PetState,
+  opts: PetScreenApproachLineOptions
+): PetScreenApproachLineResult {
+  const gm = getGenderMeta(pet.gender);
+  const acquired = getAcquiredPersonalityTraits({
+    traits: pet.traits,
+    skills: pet.skills,
+    personalityCounters: pet.personalityCounters,
+    workCount: pet.workCount,
+    gender: pet.gender,
+  }).filter((t) => t.acquired);
+  const dominantTrait = acquired[0]?.id;
+  const caller = opts.callerName?.trim() || 'o telefone';
+
+  const pool: ApproachCandidate[] = [];
+
+  if (opts.reason === 'idle_tok_tok') {
+    pool.push(
+      {
+        id: 'tok_funny_frozen',
+        tone: 'funny',
+        text: `Tok-tok! Ei, você congelou aí do outro lado da tela? Me faz um carinho logo!`,
+      },
+      {
+        id: 'tok_funny_glass',
+        tone: 'funny',
+        text: `Tok-tok! Tô batendo aqui no vidro faz horas... promete que não virou estátua? Faz um cafuné!`,
+      },
+      {
+        id: 'tok_funny_pixels',
+        tone: 'funny',
+        text: `Tok-tok! Se você não mexer o mouse, eu vou achar que tô falando com a parede! Vem dar atenção!`,
+      },
+      {
+        id: 'tok_serious_miss',
+        tone: 'serious',
+        text: `Tok-tok... já faz um tempão que você sumiu. Tava aqui esperando um carinho seu.`,
+      },
+      {
+        id: 'tok_serious_check',
+        tone: 'serious',
+        text: `Tok-tok! Ei, tá tudo bem aí? Fiquei quietinh${gm.suffixAO} te esperando faz uns minutos... me dá um oi!`,
+      },
+      {
+        id: 'tok_grumpy_ignored',
+        tone: 'grumpy',
+        text: `Tok-tok!! Vai me deixar mofando aqui dentro enquanto você olha pro nada? Quero carinho!`,
+      },
+      {
+        id: 'tok_grumpy_poke',
+        tone: 'grumpy',
+        text: `Tok-tok! Ei! Eu ainda moro aqui, viu? Dá um jeito de me fazer um carinho antes que eu emburre de vez!`,
+      }
+    );
+
+    if (opts.timeOfDay === 'night') {
+      pool.push({
+        id: 'tok_funny_night',
+        tone: 'funny',
+        text: `Tok-tok! Tá tarde já e você nem deu boa noite nem um carinho... dormiu no teclado foi?`,
+      });
+    } else if (opts.weather === 'rainy') {
+      pool.push({
+        id: 'tok_serious_rain',
+        tone: 'serious',
+        text: `Tok-tok... chovendo lá fora e eu sem ninguém pra conversar aqui dentro. Me faz um carinho?`,
+      });
+    }
+
+    if (dominantTrait === 'competitivo') {
+      pool.push({
+        id: 'tok_trait_comp',
+        tone: 'funny',
+        text: `Tok-tok! Tá apostando quanto tempo aguenta sem clicar em mim? Perdeu — agora passa o carinho!`,
+      });
+    } else if (dominantTrait === 'informado') {
+      pool.push({
+        id: 'tok_trait_info',
+        tone: 'serious',
+        text: `Tok-tok! Pelos meus cálculos, já passaram cinco minutos sem nenhuma interação direta. Hora da pausa pro carinho!`,
+      });
+    } else if (dominantTrait === 'sonhador') {
+      pool.push({
+        id: 'tok_trait_dream',
+        tone: 'funny',
+        text: `Tok-tok! Será que se eu bater bem forte eu atravesso essa tela pra ganhar um abraço?`,
+      });
+    } else if (dominantTrait === 'organizado') {
+      pool.push({
+        id: 'tok_trait_org',
+        tone: 'serious',
+        text: `Tok-tok! Já revisei a casa toda esperando você voltar. Que tal um carinho pra colocar tudo em dia?`,
+      });
+    }
+
+    if (opts.adultMode) {
+      pool.push(
+        {
+          id: 'tok_18_grumpy_1',
+          tone: 'grumpy',
+          adult: true,
+          text: `Tok-tok, porra! Você morreu na cadeira ou tá me ignorando de propósito? Faz um carinho aqui!`,
+        },
+        {
+          id: 'tok_18_funny_1',
+          tone: 'funny',
+          adult: true,
+          text: `Tok-tok! Ô vagabundo, largou o jogo aberto pra ir fazer café e me deixou plantad${gm.suffixAO}? Passa a mão aqui!`,
+        },
+        {
+          id: 'tok_18_serious_1',
+          tone: 'serious',
+          adult: true,
+          text: `Tok-tok! Cinco minutos olhando pro teto é sacanagem, né? Dá logo a porcaria de um carinho!`,
+        }
+      );
+    }
+  } else if (opts.reason === 'idle_unanswered_phone') {
+    pool.push(
+      {
+        id: 'tok_phone_funny_1',
+        tone: 'funny',
+        text: `Tok-tok! Ei, o telefone tocou até cansar (${caller}) e você nem piscou! Aproveita e me faz um carinho!`,
+      },
+      {
+        id: 'tok_phone_serious_1',
+        tone: 'serious',
+        text: `Tok-tok! Perdeu a ligação (${caller}) porque ficou longe... já que voltou, dá uma atenção aqui pra mim.`,
+      },
+      {
+        id: 'tok_phone_grumpy_1',
+        tone: 'grumpy',
+        text: `Tok-tok!! Deixou o telefone tocando no vácuo (${caller}) e ainda me deixou sem carinho nenhum!`,
+      }
+    );
+
+    if (opts.adultMode) {
+      pool.push(
+        {
+          id: 'tok_phone_18_1',
+          tone: 'grumpy',
+          adult: true,
+          text: `Tok-tok, cacete! O telefone berrou (${caller}), você não mexeu um dedo e eu que fico no tédio?! Faz carinho agora!`,
+        },
+        {
+          id: 'tok_phone_18_2',
+          tone: 'funny',
+          adult: true,
+          text: `Tok-tok! Sumiu que nem fumaça, perdeu ligação (${caller}) e me largou aqui... folgado demais, passa um carinho aí!`,
+        }
+      );
+    }
+  } else if (opts.reason === 'ignored_phone') {
+    pool.push(
+      {
+        id: 'phone_funny_1',
+        tone: 'funny',
+        text: `Ei! Você deixou ${caller} no vácuo mesmo? Tudo bem, mas agora paga a fofoca com um carinho!`,
+      },
+      {
+        id: 'phone_serious_1',
+        tone: 'serious',
+        text: `Não vai atender ${caller}, não? Achei que podia ser importante... já que tá livre, fica comigo um pouco.`,
+      },
+      {
+        id: 'phone_grumpy_1',
+        tone: 'grumpy',
+        text: `Ignorou o telefone na cara dura (${caller})! Pelo menos não me ignora também, vai!`,
+      }
+    );
+
+    if (dominantTrait === 'informado') {
+      pool.push({
+        id: 'phone_trait_info',
+        tone: 'serious',
+        text: `Poxa, podia ser uma novidade boa de ${caller}... mas já que desligou, bora conversar ou dar um carinho.`,
+      });
+    } else if (dominantTrait === 'competitivo') {
+      pool.push({
+        id: 'phone_trait_comp',
+        tone: 'funny',
+        text: `Desviou da ligação de ${caller} igual goleiro! Agora quero ver se acerta um carinho aqui!`,
+      });
+    }
+
+    if (opts.adultMode) {
+      pool.push(
+        {
+          id: 'phone_18_grumpy_1',
+          tone: 'grumpy',
+          adult: true,
+          text: `Não vai atender essa merda de telefone, não, vagabundo?! Pelo menos me dá atenção então!`,
+        },
+        {
+          id: 'phone_18_funny_1',
+          tone: 'funny',
+          adult: true,
+          text: `Caralho, meteu o louco em ${caller} sem nem piscar! Já que tá de bobeira, faz um carinho aqui, folgado!`,
+        }
+      );
+    }
+  } else {
+    // 'lack_of_affection' — no knock, just approaching with a larger bubble
+    pool.push(
+      {
+        id: 'aff_funny_1',
+        tone: 'funny',
+        text: `Tô achando que minha cabeça virou decoração... faz um tempão que não ganho um carinho nem um elogio!`,
+      },
+      {
+        id: 'aff_funny_2',
+        tone: 'funny',
+        text: `Ei humano, meu estoque de cafuné zerou faz tempo! Tá cobrando imposto pra fazer carinho agora?`,
+      },
+      {
+        id: 'aff_funny_3',
+        tone: 'funny',
+        text: `Se continuar só olhando pra casa e esquecer de mim, vou começar a cobrar pedágio de abraço!`,
+      },
+      {
+        id: 'aff_serious_1',
+        tone: 'serious',
+        text: `Ei... percebi que faz bastante tempo desde o último carinho ou elogio. Senti falta da sua atenção.`,
+      },
+      {
+        id: 'aff_serious_2',
+        tone: 'serious',
+        text: `Sério mesmo: cuidar da casa é legal, mas eu também preciso de um carinho de vez em quando, viu?`,
+      },
+      {
+        id: 'aff_serious_3',
+        tone: 'serious',
+        text: `Sem rodeios: tô meio carente aqui. Um elogio ou um carinho rápido já muda meu dia.`,
+      },
+      {
+        id: 'aff_grumpy_1',
+        tone: 'grumpy',
+        text: `Hmph... faz horas que você não me elogia nem faz um carinho. Tá querendo que eu fique emburrad${gm.suffixAO}?!`,
+      },
+      {
+        id: 'aff_grumpy_2',
+        tone: 'grumpy',
+        text: `Ei! Eu não sou móvel da sala pra ficar só de enfeite, não! Cadê meu carinho?!`,
+      },
+      {
+        id: 'aff_grumpy_3',
+        tone: 'grumpy',
+        text: `Tá bem ocupado aí, né? Porque passar aqui pra dar um carinho que é bom, nada até agora!`,
+      }
+    );
+
+    if (dominantTrait === 'competitivo') {
+      pool.push({
+        id: 'aff_trait_comp',
+        tone: 'funny',
+        text: `Se atenção fosse campeonato, você tava na lanterna hoje! Bora virar esse placar com um carinho!`,
+      });
+    } else if (dominantTrait === 'informado') {
+      pool.push({
+        id: 'aff_trait_info',
+        tone: 'serious',
+        text: `Fato curioso: pets que recebem carinho rendem muito mais — e eu tô em déficit faz tempo!`,
+      });
+    } else if (dominantTrait === 'sonhador') {
+      pool.push({
+        id: 'aff_trait_dream',
+        tone: 'funny',
+        text: `Tava aqui imaginando um cafuné caprichado... vai realizar meu sonho ou vai me deixar só na vontade?`,
+      });
+    } else if (dominantTrait === 'organizado') {
+      pool.push({
+        id: 'aff_trait_org',
+        tone: 'serious',
+        text: `Tudo arrumadinho na casa, menos a nossa cota de carinho de hoje. Vamos resolver isso?`,
+      });
+    }
+
+    if (opts.adultMode) {
+      pool.push(
+        {
+          id: 'aff_18_grumpy_1',
+          tone: 'grumpy',
+          adult: true,
+          text: `Que saco, cara! Tô aqui me sentindo um zero à esquerda sem um carinho seu! Passa a mão aqui logo!`,
+        },
+        {
+          id: 'aff_18_grumpy_2',
+          tone: 'grumpy',
+          adult: true,
+          text: `Porra, você lembra de todo móvel nessa casa menos de mim?! Me dá um carinho ou um elogio, cacete!`,
+        },
+        {
+          id: 'aff_18_funny_1',
+          tone: 'funny',
+          adult: true,
+          text: `Ô folgado, tá me devendo carinho faz tempo e ainda finge que não é contigo? Desembucha esse cafuné!`,
+        },
+        {
+          id: 'aff_18_serious_1',
+          tone: 'serious',
+          adult: true,
+          text: `Papinho reto: tô put${gm.suffixAO} de ficar sem atenção nenhuma por tanto tempo. Faz um carinho aqui.`,
+        }
+      );
+    }
+  }
+
+  const normalPool = pool.filter((item) => !item.adult);
+  const adultPool = pool.filter((item) => item.adult);
+
+  // When +18 mode is ON, occasionally (randomly, not every single line) pick an aggressive/spicy variation
+  const useAdultThisTime =
+    opts.adultMode && adultPool.length > 0 && Math.random() < 0.38;
+
+  const candidatePool = useAdultThisTime ? adultPool : normalPool;
+
+  // Weight tones based on temperament/mood while always allowing variety across funny, serious, and grumpy
+  const toneWeights: Record<PetApproachTone, number> = {
+    funny: 1.0,
+    serious: 1.0,
+    grumpy: 1.0,
+  };
+  if (pet.initialTemperament === 'rabugento' || pet.grumpyTimer > 0 || pet.affinity < 32) {
+    toneWeights.grumpy += 0.9;
+  } else if (pet.initialTemperament === 'intelectual') {
+    toneWeights.serious += 0.85;
+  } else if (pet.initialTemperament === 'descolado') {
+    toneWeights.funny += 0.85;
+  } else if (pet.initialTemperament === 'fofinho') {
+    toneWeights.funny += 0.55;
+    toneWeights.serious += 0.45;
+  }
+
+  let filtered = candidatePool.filter((c) => c.id !== opts.lastLineId);
+  if (filtered.length === 0) filtered = candidatePool;
+
+  // Prefer not repeating the exact same tone back-to-back when alternatives exist
+  if (opts.lastTone) {
+    const diffTone = filtered.filter((c) => c.tone !== opts.lastTone);
+    if (diffTone.length > 0) {
+      filtered = diffTone;
+    }
+  }
+
+  const totalWeight = filtered.reduce((acc, item) => acc + (toneWeights[item.tone] ?? 1), 0);
+  let roll = Math.random() * totalWeight;
+  let picked = filtered[0];
+  for (const item of filtered) {
+    roll -= toneWeights[item.tone] ?? 1;
+    if (roll <= 0) {
+      picked = item;
+      break;
+    }
+  }
+
+  return {
+    id: picked.id,
+    text: picked.text,
+    tone: picked.tone,
+    usedAdultSpice: Boolean(picked.adult),
+  };
+}
+
+

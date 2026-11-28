@@ -72,6 +72,17 @@ export interface HeartParticle {
   kind?: ParticleKind;
 }
 
+export interface ScreenApproachRenderState {
+  mode: 'tok_tok_idle' | 'approach_no_knock';
+  startedAtMs: number;
+  nowMs: number;
+  knockTimestampsMs: number[];
+  petAppearance: PetAppearance;
+  moodEmotion: PetMoodEmotion;
+  isGrumpy: boolean;
+  isHappyEyes: boolean;
+}
+
 export interface RenderOptions {
   ctx: CanvasRenderingContext2D;
   viewportWidth: number;
@@ -109,6 +120,7 @@ export interface RenderOptions {
   phoneRinging?: boolean;
   indoorPotCooldowns?: Record<string, number>;
   tvActiveChannel?: TvChannelId | null;
+  screenApproach?: ScreenApproachRenderState | null;
   notices: FloatingNotice[];
   hearts: HeartParticle[];
 }
@@ -4392,9 +4404,25 @@ export function renderWorldCanvas(opts: RenderOptions): void {
     phoneRinging = false,
     indoorPotCooldowns = {},
     tvActiveChannel = null,
+    screenApproach = null,
     notices,
     hearts,
   } = opts;
+
+  // Light screen shake EXCLUSIVELY during Tok-Tok idle glass knocks
+  let shakeX = 0;
+  let shakeY = 0;
+  if (screenApproach && screenApproach.mode === 'tok_tok_idle') {
+    for (const knockMs of screenApproach.knockTimestampsMs) {
+      const elapsedKnock = screenApproach.nowMs - knockMs;
+      if (elapsedKnock >= 0 && elapsedKnock <= 380) {
+        const decay = 1 - elapsedKnock / 380;
+        const amp = 5.2 * decay * decay;
+        shakeX += Math.sin(elapsedKnock * 0.11) * amp;
+        shakeY += Math.cos(elapsedKnock * 0.088) * amp * 0.65;
+      }
+    }
+  }
 
   ctx.save();
   ctx.fillStyle =
@@ -4405,7 +4433,7 @@ export function renderWorldCanvas(opts: RenderOptions): void {
         : '#2E3B2B';
   ctx.fillRect(0, 0, viewportWidth, viewportHeight);
 
-  ctx.translate(viewportWidth / 2, viewportHeight / 2);
+  ctx.translate(viewportWidth / 2 + shakeX, viewportHeight / 2 + shakeY);
   ctx.scale(zoom, zoom);
   ctx.translate(-cameraX, -cameraY);
 
@@ -4563,4 +4591,155 @@ export function renderWorldCanvas(opts: RenderOptions): void {
   }
 
   ctx.restore();
+
+  if (screenApproach) {
+    drawScreenApproachOverlay(ctx, viewportWidth, viewportHeight, timeSec, screenApproach);
+  }
 }
+
+function drawScreenApproachOverlay(
+  ctx: CanvasRenderingContext2D,
+  viewportWidth: number,
+  viewportHeight: number,
+  timeSec: number,
+  approach: ScreenApproachRenderState
+): void {
+  const elapsedSec = Math.max(0, (approach.nowMs - approach.startedAtMs) / 1000);
+  const enterProgress = Math.min(1, elapsedSec / 0.42);
+  const easeOut = 1 - Math.pow(1 - enterProgress, 3);
+  const springBounce = Math.sin(enterProgress * Math.PI) * 0.16 * (1 - enterProgress * 0.35);
+
+  const isCompactViewport = viewportWidth < 640;
+  const baseScale = isCompactViewport ? 2.15 : 2.52;
+  const targetCenterY = viewportHeight - (isCompactViewport ? 184 : 154);
+  const startCenterY = viewportHeight + 28;
+  const centerX = viewportWidth / 2;
+  const centerY = startCenterY + (targetCenterY - startCenterY) * easeOut;
+
+  let knockForwardPulse = 0;
+  if (approach.mode === 'tok_tok_idle') {
+    for (const knockMs of approach.knockTimestampsMs) {
+      const kSec = (approach.nowMs - knockMs) / 1000;
+      if (kSec >= 0 && kSec <= 0.32) {
+        knockForwardPulse = Math.max(
+          knockForwardPulse,
+          Math.sin((kSec / 0.32) * Math.PI) * 0.24
+        );
+      }
+    }
+  }
+
+  const petScale = baseScale * (0.48 + 0.52 * easeOut + springBounce) + knockForwardPulse;
+  const blink = !approach.isHappyEyes && timeSec % 4.0 > 3.86;
+
+  ctx.save();
+
+  // Soft foreground backdrop glow behind the approaching pet (subtle, never obscures world)
+  const haloGrad = ctx.createRadialGradient(
+    centerX,
+    centerY - 10,
+    18,
+    centerX,
+    centerY - 10,
+    isCompactViewport ? 115 : 145
+  );
+  haloGrad.addColorStop(0, 'rgba(255, 250, 240, 0.28)');
+  haloGrad.addColorStop(1, 'rgba(255, 250, 240, 0)');
+  ctx.fillStyle = haloGrad;
+  ctx.beginPath();
+  ctx.arc(centerX, centerY - 10, isCompactViewport ? 115 : 145, 0, Math.PI * 2);
+  ctx.fill();
+
+  drawPetCharacter({
+    ctx,
+    x: centerX,
+    y: centerY,
+    appearance: approach.petAppearance,
+    timeSec,
+    scale: petScale,
+    isCalling: approach.mode === 'tok_tok_idle' && elapsedSec < 1.1,
+    isGrumpy: approach.isGrumpy,
+    isHappyEyes: approach.isHappyEyes,
+    moodEmotion: approach.moodEmotion,
+    isBlinking: blink,
+    isLookingAtScreen: true,
+  });
+
+  // Inside-to-outside glass knock visual effect EXCLUSIVELY for tok_tok_idle
+  if (approach.mode === 'tok_tok_idle') {
+    const firstKnockMs = approach.knockTimestampsMs[0] ?? approach.startedAtMs + 140;
+    const sinceFirstSec = (approach.nowMs - firstKnockMs) / 1000;
+    const tapX = centerX;
+    const tapY = centerY - 22 * (baseScale / 2.4);
+
+    if (sinceFirstSec >= 0) {
+      // Cool frosted glass viewport sheen flash on knock
+      if (sinceFirstSec < 0.75) {
+        const sheenAlpha = Math.max(0, (1 - sinceFirstSec / 0.75) * 0.16);
+        ctx.strokeStyle = `rgba(224, 242, 254, ${(sheenAlpha * 2.4).toFixed(3)})`;
+        ctx.lineWidth = 10;
+        ctx.strokeRect(5, 5, Math.max(0, viewportWidth - 10), Math.max(0, viewportHeight - 10));
+      }
+
+      // Soft frosted breath/condensation mist behind the glass tap spot
+      if (sinceFirstSec < 2.4) {
+        const mistFade =
+          sinceFirstSec < 0.25
+            ? sinceFirstSec / 0.25
+            : Math.max(0, 1 - (sinceFirstSec - 0.25) / 2.15);
+        const mistRadius = 72;
+        const mistGrad = ctx.createRadialGradient(tapX, tapY, 6, tapX, tapY, mistRadius);
+        mistGrad.addColorStop(0, `rgba(240, 249, 255, ${(0.32 * mistFade).toFixed(3)})`);
+        mistGrad.addColorStop(0.55, `rgba(186, 230, 253, ${(0.16 * mistFade).toFixed(3)})`);
+        mistGrad.addColorStop(1, 'rgba(186, 230, 253, 0)');
+        ctx.fillStyle = mistGrad;
+        ctx.beginPath();
+        ctx.arc(tapX, tapY, mistRadius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Expanding glass tap shockwave rings & delicate radial glass glint streaks per knock
+      for (let idx = 0; idx < approach.knockTimestampsMs.length; idx++) {
+        const kSec = (approach.nowMs - approach.knockTimestampsMs[idx]) / 1000;
+        if (kSec < 0 || kSec > 1.05) continue;
+
+        const ringProgress = Math.min(1, kSec / 0.85);
+        const ringAlpha = Math.max(0, 1 - ringProgress);
+        const ringRadius = 14 + ringProgress * (isCompactViewport ? 120 : 155);
+
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(ringAlpha * 0.82).toFixed(3)})`;
+        ctx.lineWidth = Math.max(1.2, 3.4 * (1 - ringProgress));
+        ctx.beginPath();
+        ctx.arc(tapX, tapY, ringRadius, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(125, 211, 252, ${(ringAlpha * 0.58).toFixed(3)})`;
+        ctx.lineWidth = Math.max(1, 2.0 * (1 - ringProgress));
+        ctx.beginPath();
+        ctx.arc(tapX, tapY, ringRadius * 0.72, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Crisp hairline glass stress glints radiating from tap center
+        if (kSec <= 0.7) {
+          const glintAlpha = Math.max(0, 1 - kSec / 0.7);
+          ctx.strokeStyle = `rgba(255, 255, 255, ${(glintAlpha * 0.75).toFixed(3)})`;
+          ctx.lineWidth = 1.6;
+          ctx.lineCap = 'round';
+          const spokes = 6;
+          for (let s = 0; s < spokes; s++) {
+            const ang = (s / spokes) * Math.PI * 2 + idx * 0.35;
+            const r1 = 10 + kSec * 16;
+            const r2 = 24 + kSec * 36;
+            ctx.beginPath();
+            ctx.moveTo(tapX + Math.cos(ang) * r1, tapY + Math.sin(ang) * r1);
+            ctx.lineTo(tapX + Math.cos(ang) * r2, tapY + Math.sin(ang) * r2);
+            ctx.stroke();
+          }
+        }
+      }
+    }
+  }
+
+  ctx.restore();
+}
+
